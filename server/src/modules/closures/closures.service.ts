@@ -1,3 +1,4 @@
+import { assertIssuesClosed } from '../project-issues/issue-weekly';
 import { captureClosureWeeklyReports } from './closure-weekly-reports';
 import { captureClosureAssets } from './closure-assets';
 import { ELIGIBLE, weekNeedsExecutionReportSql } from '../project-weekly-reports/weekly-obligations';
@@ -11,6 +12,7 @@ import { reasonableSupplementDisabledReason } from '../tasks/reasonable-suppleme
 import { beijingDate, closureTimingAlerts, completionFacts, dateDiff, taskEvidence, validateClosure, validateSupplement } from './closure-rules';
 import { renderClosureReport } from './closure-report';
 import { buildSupplementNoticeCard } from './supplement-notice-card';
+import { buildIssueCommentCard } from './issue-comment-card';
 import { createReadStream } from 'fs';
 import { realpath, stat, mkdir, writeFile, unlink } from 'fs/promises';
 import { randomUUID } from 'crypto';
@@ -77,6 +79,7 @@ export class ClosuresService {
   }
 
   private async assertWeeklyReportsSubmitted(id: number, m: EntityManager, cutoff = new Date()) {
+    await assertIssuesClosed(m,id);
     const missing = await this.missingWeeklyReports(id,m,cutoff);
     if (missing.length) throw new BadRequestException(`项目有 ${missing.length} 周周报未提交或修改申请待审批，无法结项。请完成审批并提交：${missing.map(row => row.weekStart).join('、')}`);
   }
@@ -438,7 +441,7 @@ export class ClosuresService {
 
   async inbox(u: JwtPayload) {
     return this.db.query(`SELECT n.*,p.name AS project_name FROM closure_notices n LEFT JOIN projects p ON p.id=n.project_id
-      WHERE n.recipient_id=$1 AND n.kind<>'weekly_amendment_review' AND (n.acknowledged_at IS NOT NULL OR (p.status<>'terminated' AND p.termination_state='none'))
+      WHERE n.recipient_id=$1 AND n.kind NOT IN ('weekly_amendment_review','issue_activity','issue_close_review') AND (n.acknowledged_at IS NOT NULL OR (p.status<>'terminated' AND p.termination_state='none'))
       ORDER BY n.acknowledged_at NULLS FIRST,n.created_at DESC`, [u.userId]);
   }
 
@@ -731,8 +734,22 @@ export class ClosuresService {
     finally { try { if (held) await runner.query('SELECT pg_advisory_unlock(21018,2)'); } finally { await runner.release(); } }
   }
 
+  private issueNoticeDelivery = Promise.resolve();
+
+  triggerIssueNotices(eventKeys: string[]) {
+    if (!eventKeys.length || !this.notify) return;
+    this.issueNoticeDelivery = this.issueNoticeDelivery
+      .then(() => this.deliverNotices(eventKeys))
+      .catch(error => this.logger.warn(`问题通知即时投递失败，将由定时任务重试：${error.message}`));
+    return this.issueNoticeDelivery;
+  }
+
+  syncIssueReviewCards() {
+    if (this.notify) void this.notify.syncReviewCards();
+  }
+
   @Cron('*/2 * * * *')
-  async deliverNotices() {
+  async deliverNotices(eventKeys?: string[]) {
     const runner = this.db.createQueryRunner();
     await runner.connect();
     let held = false;
@@ -741,10 +758,22 @@ export class ClosuresService {
       held = lock.held;
       if (!held) return;
       const pending = await runner.query(`SELECT n.* FROM closure_notices n JOIN projects p ON p.id=n.project_id
-        WHERE n.sent_at IS NULL AND n.next_attempt_at<=NOW() AND n.acknowledged_at IS NULL
+        WHERE n.sent_at IS NULL AND n.next_attempt_at<=NOW()
           AND p.status<>'terminated' AND p.termination_state='none'
-          AND n.kind<>'closure_hr' AND n.event_key NOT LIKE 'closure:%:lead-report' ORDER BY n.id LIMIT 20`);
+          AND ((n.kind NOT IN ('closure_hr','issue_comment') AND n.acknowledged_at IS NULL)
+            OR (n.kind='issue_comment' AND n.payload @> '{"sendToFeishu":true}'::jsonb AND NOT (n.payload @> '{"skipped":true}'::jsonb)))
+          AND n.event_key NOT LIKE 'closure:%:lead-report'
+          ${eventKeys ? 'AND n.event_key=ANY($1::text[])' : ''}
+        ORDER BY n.id LIMIT 20`, eventKeys ? [eventKeys] : []);
       for (const n of pending) {
+        if (n.kind === 'issue_close_review' && !(await runner.query(`
+          SELECT 1 FROM project_issues i
+          WHERE i.id=$1 AND i.status='pending_close' AND i.approver_id=$2
+            AND $3::bigint=(SELECT max(id) FROM project_issue_nodes WHERE issue_id=i.id AND kind='close_request')
+        `, [n.payload.issueId,n.recipient_id,n.payload.nodeId])).length) {
+          await runner.query('UPDATE closure_notices SET acknowledged_at=now() WHERE id=$1',[n.id]);
+          continue;
+        }
         if (n.kind === 'weekly_amendment_review' && !(await runner.query("SELECT 1 FROM project_weekly_report_amendments WHERE id=$1 AND status='pending'",[n.payload.amendmentId])).length) {
           await runner.query('UPDATE closure_notices SET acknowledged_at=now() WHERE id=$1',[n.id]);
           continue;
@@ -754,14 +783,19 @@ export class ClosuresService {
           continue;
         }
         const base = (process.env.WEB_FRONT_URL || process.env.APP_PUBLIC_URL || process.env.FRONTEND_URL || '').replace(/\/+$/, '');
-        const approval = ['closure_review', 'closure_peer_review', 'reopen_review','weekly_amendment_review'].includes(n.kind);
-        const path = n.kind === 'weekly_amendment_review' ? n.payload.path : approval ? `/approvals?notice=${n.id}` : `/my-todo?tab=inform&notice=${n.id}`;
+        const approval = ['closure_review', 'closure_peer_review', 'reopen_review','weekly_amendment_review','issue_close_review'].includes(n.kind);
+        const issueComment = n.kind === 'issue_comment';
+        const issueNotice = issueComment || ['issue_activity','issue_close_review','issue_close_result'].includes(n.kind);
+        const path = issueNotice || n.kind === 'weekly_amendment_review' ? n.payload.path : approval ? `/approvals?notice=${n.id}` : `/my-todo?tab=inform&notice=${n.id}`;
+        const label = approval ? '去审批' : issueNotice ? '查看问题' : '查看通知并确认知晓';
         const content = n.payload.revokedAt ? `【此标记已撤销】\n${n.payload.text}` : n.payload.text;
         const elements: any[] = [{ tag: 'div', text: { tag: 'plain_text', content } }];
-        if (base) elements.push({ tag: 'action', actions: [{ tag: 'button', text: { tag: 'plain_text', content: approval ? '去审批' : '查看通知并确认知晓' }, type: 'primary', url: base + path }] });
-        const card = n.kind === 'supplement_notice' ? buildSupplementNoticeCard({ ...n.payload, label: '查看通知并确认知晓' }, base ? base + path : null, content) : {
-          config: { wide_screen_mode: true }, header: { title: { tag: 'plain_text', content: n.payload.title }, template: 'blue' }, elements,
+        if (base) elements.push({ tag: 'action', actions: [{ tag: 'button', text: { tag: 'plain_text', content: label }, type: 'primary', url: base + path }] });
+        const defaultCard = n.kind === 'supplement_notice' ? buildSupplementNoticeCard({ ...n.payload, label: '查看通知并确认知晓' }, base ? base + path : null, content) : {
+          config: { wide_screen_mode: true }, header: { title: { tag: 'plain_text', content: n.payload.title }, template: n.kind === 'issue_close_result' ? n.payload.color : 'blue' }, elements,
         };
+        const issueCard = issueComment ? await buildIssueCommentCard(runner, n, base ? base + path : null) : null;
+        const card = issueCard ?? defaultCard;
         const sent = await this.notify.sendCard(n.kind, Number(n.recipient_id), card, `${n.payload.title}\n${content}${base ? '\n' + base + path : ''}`, { projectId: Number(n.project_id), review: { noticeId: Number(n.id), resultPath: n.payload.path } });
         if (sent.response?.skipped && ['project_terminated','project_termination_pending'].includes(sent.response.reason)) continue;
         if (sent.response?.skipped && sent.response?.reason === 'readonly') {

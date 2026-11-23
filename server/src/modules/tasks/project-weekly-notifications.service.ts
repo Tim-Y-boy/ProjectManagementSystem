@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { createHash } from 'crypto';
 import { config } from '../../config/config';
 import { FeishuNotifyService } from '../feishu/feishu-notify.service';
-import { buildNotifyCard } from '../feishu/notify-card';
+import { appendNotifyCardButton, buildNotifyCard } from '../feishu/notify-card';
 import { beijingDate, isWorkingDate } from './weekly-progress.rules';
 import { DataSource } from 'typeorm';
 import { ProjectWeeklyReportsService } from '../project-weekly-reports/project-weekly-reports.service';
@@ -19,7 +19,7 @@ export function appendWeeklySection(card: Record<string, any>, heading: string, 
     : { tag: 'div', text: { tag: 'lark_md', content: `**${heading}**\n${lines.join('\n')}` } });
 }
 export function weeklyReminderLines(rows: any[], url: (path: string) => string | null) {
-  return rows.map(row => `${md(row.projectName)} · ${row.weekStart} 至 ${row.weekEnd} · ${row.overdue ? '周报逾期未提交' : '周报待提交（周一09:00截止）'}${url(row.desktopPath) ? ` [填写周报](${url(row.desktopPath)})` : ''}`);
+  return rows.map(row => `${md(row.projectName)} · ${row.weekStart} 至 ${row.weekEnd} · ${row.overdue ? '周报逾期未提交' : '周报待提交（含未关闭问题进展，周一09:00截止）'}${url(row.desktopPath) ? ` [填写周报](${url(row.desktopPath)})` : ''}`);
 }
 export function weeklyLeaderLines(summary: any, url: (path: string) => string | null) {
   const link = (row: any) => url(row.desktopPath) ? `[查看周报](${url(row.desktopPath)})` : '';
@@ -36,7 +36,7 @@ export function appendWeeklyLeaderSummary(card: Record<string, any>, lines: stri
     ? { tag: 'markdown', content } : { tag: 'div', text: { tag: 'lark_md', content } };
   elements.push({ tag: 'hr' }, markdown('**项目周报汇总**'));
   for (const line of lines) elements.push(markdown(line));
-  if (url) elements.push(markdown(`[查看全部项目周报](${url})`));
+  appendNotifyCardButton(card, '查看全部项目周报', url);
 }
 
 /** Leader attachments and management-group summaries have independent delivery receipts. */

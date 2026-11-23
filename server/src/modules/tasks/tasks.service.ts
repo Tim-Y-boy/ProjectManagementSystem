@@ -1,4 +1,4 @@
-import { ProjectWeeklyNotificationsService, appendWeeklySection, appendWeeklyLeaderSummary, weeklyReminderLines, weeklyLeaderLines } from './project-weekly-notifications.service';
+import { ProjectWeeklyNotificationsService, appendWeeklySection, weeklyReminderLines, weeklyLeaderLines } from './project-weekly-notifications.service';
 import { resolveWeeklyReportOwner } from './weekly-report-owner';
 import { operationChangeEvents } from './operation-change-events';
 import { writeAppLog } from '../../common/runtime-logger';
@@ -1203,7 +1203,16 @@ export class TasksService implements OnModuleInit {
     if (reportUserId !== undefined) {
       qb.andWhere(dailyReportProjectScope(), { reportUserId });
     }
-    return { date, items: await qb.getRawMany() };
+    const end = new Date(Date.parse(date+'T00:00:00+08:00')+86400000).toISOString();
+    const issues = await this.tasks.query(`SELECT i.id,i.title,i.project_id AS "projectId",project.name AS "projectName",u.name AS "ownerName",u.avatar_url AS "ownerAvatarUrl",
+      CASE WHEN EXISTS(SELECT 1 FROM project_issue_nodes a WHERE a.issue_id=i.id AND a.kind='close_request' AND a.created_at<$1::timestamptz
+        AND NOT EXISTS(SELECT 1 FROM project_issue_nodes b WHERE b.issue_id=i.id AND b.id>a.id AND b.kind IN ('approved','rejected') AND b.created_at<$1::timestamptz)) THEN 'pending_close' ELSE 'open' END AS status,
+      (SELECT content FROM project_issue_nodes n WHERE n.issue_id=i.id AND n.created_at<$1::timestamptz ORDER BY n.id DESC LIMIT 1) AS "latestContent"
+      FROM project_issues i JOIN projects project ON project.id=i.project_id JOIN users u ON u.id=i.owner_id
+      WHERE i.created_at<$1::timestamptz AND (i.closed_at IS NULL OR i.closed_at>=$1::timestamptz)
+      AND ($2::bigint[] IS NULL OR project.dept_id=ANY($2::bigint[]))
+      AND ($3::bigint IS NULL OR ${dailyReportProjectScope('$3')}) ORDER BY project.name,i.id`,[end,departments||null,reportUserId??null]);
+    return { date, items: await qb.getRawMany(), issues };
   }
 
   async dashboardOverview(u: JwtPayload) {
@@ -1486,6 +1495,18 @@ export class TasksService implements OnModuleInit {
       LEFT JOIN users reviewer ON reviewer.id=a.reviewed_by
       WHERE a.status<>'draft' AND (${u.readOnly ? "a.status='approved'" : related ? `(a.requester_id=$1 OR a.approver_id=$1 OR a.reviewed_by=$1 OR ${projectOwnerSql})` : mine ? 'a.requester_id=$1' : 'a.reviewed_by=$1 AND a.reviewed_at IS NOT NULL'})`, u.readOnly ? [] : [u.userId]);
     records.push(...weekly);
+    const issueReviews = await this.tasks.manager.query(`SELECT 'issue-close-'||n.id AS key,'issue-close' AS kind,
+      '问题关闭 · '||i.title AS title,p.name AS project,p.id AS "projectId",n.content AS description,
+      COALESCE(decision.kind,'pending') AS status,COALESCE(decision.created_at,n.created_at) AS date,
+      n.created_at AS "requestedAt",decision.created_at AS "reviewedAt",requester.name AS "requesterName",
+      approver.name AS "approverName",approver.name AS "currentApproverName",decision.content AS "reviewComment",
+      '/daily-report?tab=issues&issueId='||i.id AS path
+      FROM project_issue_nodes n JOIN project_issues i ON i.id=n.issue_id JOIN projects p ON p.id=i.project_id
+      JOIN users requester ON requester.id=n.user_id JOIN users approver ON approver.id=i.approver_id
+      LEFT JOIN LATERAL (SELECT d.kind,d.content,d.created_at,d.user_id FROM project_issue_nodes d WHERE d.issue_id=i.id AND d.id>n.id AND d.kind IN ('approved','rejected') ORDER BY d.id LIMIT 1) decision ON true
+      WHERE n.kind='close_request' AND ($2::boolean OR (
+        ${related ? '(n.user_id=$1 OR i.owner_id=$1 OR i.approver_id=$1)' : mine ? 'n.user_id=$1' : 'decision.user_id=$1'}))`,[u.userId,!!u.readOnly]);
+    records.push(...issueReviews);
     const terminations = await this.tasks.manager.query(`SELECT 'termination-'||t.id AS key,'termination' AS kind,
       '项目终止申请' AS title,t.project_name AS project,t.project_id AS "projectId",t.reason AS description,t.status,
       COALESCE(t.reviewed_at,t.created_at) AS date,t.created_at AS "requestedAt",t.reviewed_at AS "reviewedAt",
@@ -1547,7 +1568,7 @@ export class TasksService implements OnModuleInit {
         } else if (row.kind === 'reopen') {
           people = await this.tasks.manager.query('SELECT u.name FROM closure_reopens r JOIN users u ON u.id=r.approver_id WHERE r.id=$1', [Number(row.key.slice(7))]);
         }
-        if (!['weekly-amendment','termination'].includes(row.kind)) row.currentApproverName = people.map(p => p.name).filter(Boolean).join('、');
+        if (!['weekly-amendment','termination','issue-close'].includes(row.kind)) row.currentApproverName = people.map(p => p.name).filter(Boolean).join('、');
       }
     }
     if (related) {
@@ -2901,12 +2922,13 @@ export class TasksService implements OnModuleInit {
     }
     const date = await this.previousReportWorkday(now);
     const report = await this.queryDailyReport(date);
-    let { card, fallback } = dailyReportCard(report, reportUrl, date === dailyReportDate(undefined, now));
-    for (const summary of weeklySummary?.summaries || (weeklySummary ? [weeklySummary] : [])) {
-      const lines = weeklyLeaderLines(summary, path => this.systemUrl(path));
-      appendWeeklyLeaderSummary(card, lines, this.systemUrl(`/daily-report?tab=weekly&weekStart=${summary.weekStart}`));
-      fallback += '\n【项目负责人周报摘要】\n' + lines.join('\n');
-    }
+    const issueLedgerUrl = this.systemUrl('/daily-report?tab=issues');
+    const summaries = weeklySummary?.summaries || (weeklySummary ? [weeklySummary] : []);
+    const weeklySections = summaries.map((summary: any) => ({
+      lines: weeklyLeaderLines(summary, path => this.systemUrl(path)),
+      url: this.systemUrl(`/daily-report?tab=weekly&weekStart=${summary.weekStart}`),
+    }));
+    const { card, fallback } = dailyReportCard(report, reportUrl, date === dailyReportDate(undefined, now), issueLedgerUrl, weeklySections);
     const result = await this.feishuNotify.sendCard(type, Number(recipientId), card, fallback, {});
     return { date, sent: result.success };
   }

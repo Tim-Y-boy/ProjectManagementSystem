@@ -10,6 +10,9 @@ const read = p => fs.readFileSync(path.join(__dirname, '../src', p), 'utf8');
 const utilContext = { exports: {} };
 vm.runInNewContext(ts.transpileModule(read('utils/project-weekly-report.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, utilContext);
 const helpers = utilContext.exports;
+const issueContext = { exports: {}, require: () => ({ http: {} }) };
+vm.runInNewContext(ts.transpileModule(read('api/project-issues.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, issueContext);
+const { needsIssueProgress } = issueContext.exports;
 test('work reports routes and navigation stay accessible without daily-report permission', async () => {
  const auth = { isLoggedIn: true, user: { id: 1 }, readOnly: false, has: () => false };
  let routes, guard;
@@ -29,14 +32,68 @@ test('work reports routes and navigation stay accessible without daily-report pe
  }
  assert.match(read('components/NavMenu.vue'), /name: 'daily-report', label: '周报\/日报'/);
  assert.match(read('views/mobile/MobileMine.vue'), /查看周报\/日报/);
- assert.match(read('views/WorkReports.vue'), /v-if="tab === 'daily' && report.allowed"/);
+ assert.match(read('views/WorkReports.vue'), /v-(?:else-)?if="tab === 'daily' && report.allowed"/);
 });
 function component(file, names, deps) {
  const script = parse(read(file)).descriptor.scriptSetup.content.replace(/^import .*;\r?$/gm, '');
- const context = { ...vue, ...helpers, setTimeout, clearTimeout, onMounted:()=>{}, onUnmounted:()=>{}, useWeeklyReportUnreadStore: () => ({markSeen:()=>{},refresh:async()=>{}}), ...deps };
+ const context = { ...vue, ...helpers, needsIssueProgress, setTimeout, clearTimeout, onMounted:()=>{}, onUnmounted:()=>{}, useWeeklyReportUnreadStore: () => ({markSeen:()=>{},refresh:async()=>{}}), ...deps };
  vm.runInNewContext(ts.transpileModule(script + `\nglobalThis.page = { ${names} };`, { compilerOptions: { target: ts.ScriptTarget.ES2021 } }).outputText, context);
  return context.page;
 }
+
+test('submitted issue progress stays filled, survives reopening, and is not appended by report submission', async () => {
+ const row = { id: 1, title: 'Issue', status: 'open', content: '', baseId: null, progressEntries: [], pendingProgress: '' };
+ const props = vue.reactive({ detail: { projectId: 5, weekStart: '2026-11-16', version: 0, status: 'draft', canEdit: true, overallStatus: 'risk', achievements: 'Done', nextWeek: 'Next', issueProgress: [row] } });
+ let ledger = [], appended = 0, failRefresh = false;
+ const report = () => ({ ...props.detail, issueProgress: [{ ...row, content: ledger.at(-1)?.content || '', progressEntries: ledger, pendingProgress: '' }] });
+ const deps = {
+  defineProps: () => props, defineEmits: () => (_, value) => { props.detail = value; }, defineExpose: () => {},
+  onBeforeRouteLeave: () => {}, onBeforeRouteUpdate: () => {}, useAuthStore: () => ({ readOnly: false }), useRefreshStore: () => ({ markProjectChanged: () => {} }),
+  needsIssueProgress, ElMessage: { success: () => {}, warning: () => {}, error: () => {} }, ElMessageBox: { confirm: async () => {} },
+  projectIssuesApi: {
+   detail: async () => ({ version: 1 }),
+   act: async (_, body) => {
+    appended++; ledger = [...ledger, { id: appended, content: body.content, createdAt: '2026-11-20T02:00:00Z' }];
+    return { status: 'open', nodes: ledger.map(entry => ({ ...entry, kind: 'progress', week_start: '2026-11-15T16:00:00.000Z', created_at: entry.createdAt })) };
+   },
+  },
+  projectWeeklyReportsApi: {
+   detail: async () => { if (failRefresh) throw Error('offline'); return report(); },
+   save: async body => ({ ...props.detail, ...body, version: body.version + 1 }),
+   submit: async body => {
+    assert.equal(body.issueProgress[0].pendingProgress, '');
+    assert.equal(needsIssueProgress(body.issueProgress[0]), false);
+    return { ...report(), status: 'submitted', canEdit: false, version: body.version + 1 };
+   },
+  },
+ };
+ const page = component('components/weekly/WeeklyReportEditor.vue', 'form, submitProgress, submitReport, error', deps);
+ page.form.value.issueProgress[0].pendingProgress = 'Contacted supplier';
+ await page.submitProgress(1); await vue.nextTick();
+ assert.equal(appended, 1);
+ assert.equal(page.form.value.issueProgress[0].content, 'Contacted supplier');
+ assert.equal(needsIssueProgress(page.form.value.issueProgress[0]), false);
+ const tableProps = vue.reactive({ modelValue: page.form.value.issueProgress });
+ const table = component('components/issues/IssueWeeklyTable.vue', 'missingCount, adding', {
+  defineProps: () => tableProps, defineEmits: () => () => {}, needsIssueProgress, useRoute: () => ({}), useRouter: () => ({}),
+ });
+ assert.equal(table.missingCount.value, 0);
+ table.adding.value = 1;
+ tableProps.modelValue = tableProps.modelValue.map(item => ({ ...item, pendingProgress: 'Second update' }));
+ await vue.nextTick(); assert.equal(table.adding.value, 1);
+ tableProps.modelValue = tableProps.modelValue.map(item => ({ ...item, pendingProgress: '' }));
+ await vue.nextTick(); assert.equal(table.adding.value, null);
+ props.detail = report(); await vue.nextTick();
+ assert.equal(needsIssueProgress(page.form.value.issueProgress[0]), false);
+ await page.submitReport(); await vue.nextTick(); assert.equal(appended, 1);
+ props.detail = { ...report(), status: 'draft', canEdit: true }; await vue.nextTick();
+ page.form.value.issueProgress[0].pendingProgress = 'Another update';
+ failRefresh = true;
+ await page.submitProgress(1); await vue.nextTick();
+ assert.equal(appended, 2);
+ assert.equal(page.form.value.issueProgress[0].pendingProgress, '');
+ assert.match(page.error.value, /进展已提交.*无需重复提交/);
+});
 test('week normalization handles month/year boundaries and reports prioritize risks', () => {
  assert.equal(helpers.weeklyMonday('2027-01-03'), '2026-12-28');
  assert.equal(helpers.weeklyMonday('2026-11-01'), '2026-10-26');

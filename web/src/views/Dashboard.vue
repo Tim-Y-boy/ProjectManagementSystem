@@ -7,6 +7,7 @@ import { useRefreshStore, type RefreshSnapshot } from '@/stores/refresh';
 import { riskDays, completionDays } from '@/utils/task-risk';
 import { deriveTaskRange } from '@/utils/task-dates';
 import { taskManagementLocation } from '@/utils/task-navigation';
+import DisclosureButton from '@/components/DisclosureButton.vue';
 import UserAvatar from '@/components/UserAvatar.vue';
 import ProjectRateChart from '@/components/ProjectRateChart.vue';
 
@@ -576,14 +577,11 @@ onActivated(() => {
               :style="{ '--enter-index': String(projectIndex) }"
             >
               <div class="project-summary">
-                <button
-                  class="project-toggle"
-                  type="button"
-                  :aria-label="isProjectExpanded(p.id) ? '收起项目明细' : '展开项目明细'"
-                  @click="toggleProject(p.id)"
-                >
-                  <span class="fold-caret" :class="{ folded: !isProjectExpanded(p.id) }">▾</span>
-                </button>
+                <DisclosureButton
+                  :expanded="isProjectExpanded(p.id)"
+                  :label="isProjectExpanded(p.id) ? '收起项目明细' : '展开项目明细'"
+                  @toggle="toggleProject(p.id)"
+                />
 
                 <div class="project-main">
                   <div class="project-title-line">
@@ -1152,35 +1150,6 @@ onActivated(() => {
 .project-card:hover .project-summary {
   border-radius: 18px;
   background: #fff;
-}
-
-.project-toggle {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 1px solid #e6edf0;
-  border-radius: 11px;
-  background: #fff;
-  cursor: pointer;
-  transition:
-    border-color var(--transition-fast),
-    background var(--transition-fast),
-    box-shadow var(--transition-fast),
-    transform var(--transition-fast);
-}
-
-.project-toggle:hover {
-  border-color: #cfeee6;
-  background: var(--brand-light);
-  box-shadow: 0 8px 18px rgba(63, 118, 103, 0.12);
-  transform: translateY(-1px);
-}
-
-.project-toggle:active {
-  transform: translateY(0) scale(0.96);
 }
 
 .project-main {
@@ -2236,7 +2205,6 @@ onActivated(() => {
   .project-card,
   .flow-node,
   .flow-child,
-  .project-toggle,
   .grand-toggle,
   .subfold-enter-active,
   .subfold-leave-active {
@@ -2247,7 +2215,6 @@ onActivated(() => {
   .project-card:hover,
   .flow-node:hover,
   .flow-child:hover,
-  .project-toggle:hover,
   .grand-toggle:hover {
     transform: none;
   }

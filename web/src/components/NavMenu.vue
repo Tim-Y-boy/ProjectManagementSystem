@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useTodoInbox } from '@/composables/useTodoInbox';
 import { useMenuBadgesStore } from '@/stores/menuBadges';
 import { useDailyReportStore } from '@/stores/dailyReport';
+import { useIssueUnreadStore } from '@/stores/issueUnread';
 import '@/styles/report-attention.css';
 import MenuCountBadge from './MenuCountBadge.vue';
 import {
@@ -25,7 +26,11 @@ const route = useRoute();
 const menuBadges = useMenuBadgesStore();
 const inbox = useTodoInbox();
 const report = useDailyReportStore();
-watch(() => auth.user?.id, () => { void report.refresh(); }, { immediate: true });
+const issueUnread = useIssueUnreadStore();
+watch(() => auth.user?.id, () => {
+  void report.refresh();
+  void issueUnread.refresh();
+}, { immediate: true });
 let pendingBadgeVisit = false;
 watch(() => route.name, () => {
   const name = String(route.name || '');
@@ -42,7 +47,10 @@ watch(inbox.loading, loading => {
 let badgeTimer: ReturnType<typeof setInterval> | undefined;
 function refreshBadges() {
   menuBadges.refreshDay();
-  if (document.visibilityState === 'visible') void report.refresh();
+  if (document.visibilityState === 'visible') {
+    void report.refresh();
+    void issueUnread.refresh();
+  }
   if (document.visibilityState === 'visible' && auth.isLoggedIn) void inbox.reload();
 }
 onMounted(() => {
@@ -127,10 +135,34 @@ const openedMenus = computed(() =>
       <el-menu-item v-else :index="m.path || '/' + m.name" :title="m.label" @click="menuBadges.markSeen(m.name)">
         <el-icon><component :is="m.icon" /></el-icon>
         <span>{{ m.label }}</span>
-        <MenuCountBadge v-if="m.name === 'daily-report'" :count="report.unreadCount" :fresh="true" label="份日报未读" />
+        <span v-if="m.name === 'daily-report' && (issueUnread.issueIds.size || report.unreadCount)" class="report-badges">
+          <span v-if="issueUnread.issueIds.size"
+            class="report-unread" role="img" aria-label="有未读问题回复" title="有未读问题回复" />
+          <MenuCountBadge :count="report.unreadCount" :fresh="true" label="份日报未读" />
+        </span>
         <MenuCountBadge v-if="menuBadges.badges[m.name] && (m.name !== 'my-todo' || menuBadges.badges[m.name].fresh)" :count="menuBadges.badges[m.name].count" :fresh="menuBadges.badges[m.name].fresh" />
       </el-menu-item>
     </template>
     <slot />
   </el-menu>
 </template>
+
+<style scoped>
+.report-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+.report-unread {
+  display: grid;
+  place-items: center;
+  width: 22px;
+}
+
+.report-unread::after {
+  margin-left: 0;
+}
+</style>

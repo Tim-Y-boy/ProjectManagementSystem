@@ -28,6 +28,7 @@ export const LOG_ACTION_META: Record<string, ActionMeta> = {
   daily_update: { label: '填写关键进展', type: 'success' },
   daily_update_edit: { label: '编辑关键进展', type: 'primary' },
   daily_update_delete: { label: '删除关键进展', type: 'danger' },
+  issue_comment_delete: { label: '删除问题留言', type: 'danger' },
   daily_update_exempt: { label: '确认合理补填', type: 'warning' },
   daily_update_unexempt: { label: '撤销合理补填', type: 'warning' },
   task_asset_update: { label: '更新资料版本', type: 'primary' },
@@ -70,6 +71,9 @@ export function logNote(log: TaskLogEntry): string {
   const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
   const comment = text(log.payload?.comment);
   const reason = text(log.payload?.reason);
+  if (log.action === 'issue_comment_delete') {
+    return '删除前的留言内容：\n' + (typeof log.payload?.content === 'string' ? log.payload.content : '原内容未记录');
+  }
   if (log.action === 'task_asset_merge') return reason;
   if (log.action === 'daily_update' || log.action === 'daily_update_edit') {
     return [text(log.payload?.content), text(log.payload?.risk) ? `风险：${text(log.payload?.risk)}` : '',

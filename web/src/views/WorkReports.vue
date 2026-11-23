@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, watch } from 'vue';
+import { useIssueUnreadStore } from '@/stores/issueUnread';
 import { useWeeklyReportUnreadStore } from '@/stores/weeklyReportUnread';
 import { useRoute, useRouter } from 'vue-router';
 import { useDailyReportStore } from '@/stores/dailyReport';
 import DailyReport from './DailyReport.vue';
+import IssueLedger from '@/components/issues/IssueLedger.vue';
 import ProjectWeeklyReports from './ProjectWeeklyReports.vue';
 const route = useRoute();
 const router = useRouter();
 const report = useDailyReportStore();
 const weekly = useWeeklyReportUnreadStore();
+const issueUnread = useIssueUnreadStore();
 let timer: ReturnType<typeof setInterval>;
 async function refreshUpdates() {
   if (document.visibilityState === 'hidden') return;
   void report.refresh();
+  if (route.meta.mobile) void issueUnread.refresh();
   await weekly.refresh();
   if (tab.value === 'weekly' && document.visibilityState === 'visible') weekly.markAllSeen();
 }
@@ -25,10 +29,13 @@ onUnmounted(() => {
   clearInterval(timer);
   window.removeEventListener('focus', refreshUpdates);
 });
-const tab = computed(() => route.query.tab === 'weekly' || !report.allowed ? 'weekly' : 'daily');
-watch(tab, value => { if (value === 'weekly') void refreshUpdates(); });
+const tab = computed(() => route.query.tab === 'issues' ? 'issues' : route.query.tab === 'weekly' || !report.allowed ? 'weekly' : 'daily');
+watch(tab, value => {
+  if (value === 'weekly') void refreshUpdates();
+  if (value === 'issues') void issueUnread.refresh();
+});
 function changeTab(value: string | number) {
-  router.replace({ path: route.path, query: { tab: value === 'weekly' ? 'weekly' : undefined } });
+  router.replace({ path: route.path, query: { tab: value === 'issues' ? 'issues' : value === 'weekly' ? 'weekly' : undefined } });
 }
 </script>
 <template>
@@ -40,8 +47,12 @@ function changeTab(value: string | number) {
       <el-tab-pane label="项目周报" name="weekly">
         <template #label><span class="tab-label">项目周报<span v-if="weekly.unread" class="update-dot" role="img" title="有已提交的周报更新，进入后清除提醒" aria-label="有未读周报更新" /></span></template>
       </el-tab-pane>
+      <el-tab-pane label="问题台账" name="issues">
+        <template #label><span class="tab-label">问题台账<span v-if="issueUnread.issueIds.size" class="update-dot" role="img" aria-label="有未读问题回复" /></span></template>
+      </el-tab-pane>
     </el-tabs>
-    <DailyReport v-if="tab === 'daily' && report.allowed" />
+    <IssueLedger v-if="tab === 'issues'" :unread-issues="issueUnread.issueIds" @read="issueUnread.refresh" />
+    <DailyReport v-else-if="tab === 'daily' && report.allowed" />
     <ProjectWeeklyReports v-else />
   </section>
 </template>

@@ -10,6 +10,8 @@ import { formatBeijingTime } from '@/utils/date-time';
 import { groupDailyReport, type DailyReportItem } from '@/utils/daily-report';
 import DatePick from '@/components/DatePick.vue';
 import DailyReportProject from '@/components/DailyReportProject.vue';
+import UserAvatar from '@/components/UserAvatar.vue';
+import { issueStatus } from '@/api/project-issues';
 
 const route = useRoute();
 const refresh = useRefreshStore();
@@ -19,6 +21,7 @@ const shiftDay = (date: string, days: number) => new Date(Date.parse(`${date}T00
 const yesterday = () => shiftDay(today(), -1);
 const date = ref(report.date || yesterday());
 const items = ref<DailyReportItem[]>([]);
+const issueRows = ref<any[]>([]);
 const loading = ref(false);
 const error = ref('');
 const query = ref('');
@@ -33,13 +36,13 @@ async function load(requestedDate?: string) {
   const version = ++requestVersion;
   loading.value = true;
   error.value = '';
-  items.value = [];
+  items.value = []; issueRows.value=[];
   try {
     const result = await dashboardApi.dailyReport(requestedDate);
     if (version === requestVersion) {
       date.value = result.date;
       if (!requestedDate) report.date = result.date;
-      items.value = result.items;
+      items.value = result.items; issueRows.value=result.issues||[];
       report.markSeen(result.date);
     }
   } catch {
@@ -87,6 +90,22 @@ watch(() => [refresh.versions.task, refresh.versions.project], () => load(date.v
         <DailyReportProject v-for="project in projects" :key="`${date}-${project.id}`" :name="project.name" :items="project.items" :mobile="!!route.meta.mobile" :report-date="date" />
       </div>
       <el-empty v-else :description="items.length ? '没有符合筛选条件的进展' : `${date} 暂无新提交的进展`" />
+      <section v-if="issueRows.length">
+        <h2>问题与风险追踪（未关闭）</h2>
+        <el-table :data="issueRows">
+          <el-table-column prop="projectName" label="项目" min-width="140" />
+          <el-table-column prop="title" label="问题 / 风险" min-width="180" />
+          <el-table-column label="责任人" width="140" align="center">
+            <template #default="{row}"><UserAvatar :name="row.ownerName" :avatar-url="row.ownerAvatarUrl" show-name :size="24" /></template>
+          </el-table-column>
+          <el-table-column :label="`${date}日状态`" min-width="190" align="center">
+            <template #header><span class="issue-report-date">{{ date }}日状态</span></template>
+            <template #default="{row}"><el-tag :type="row.status==='pending_close'?'warning':'primary'" size="small">{{ issueStatus[row.status] }}</el-tag></template>
+          </el-table-column>
+          <el-table-column prop="latestContent" label="截至当日的进展" min-width="220" />
+          <el-table-column label="操作" width="80"><template #default="{row}"><router-link class="issue-view-link" :to="{path:route.path,query:{tab:'issues',issueId:row.id}}">查看</router-link></template></el-table-column>
+        </el-table>
+      </section>
     </template>
   </div>
 </template>
@@ -102,6 +121,11 @@ h1 { font-size: 25px; margin: 0; color: #205e53; }
 .report-toolbar .el-input { width: 240px; }
 .report-overview { display: flex; flex-wrap: wrap; gap: 16px; color: #61756a; font-size: 13px; }
 .report-projects { display: grid; gap: 12px; }
+.issue-report-date { color: #3569a6; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.issue-view-link,
+.issue-view-link:visited { color: var(--el-color-primary); text-decoration: none; font-weight: 500; }
+.issue-view-link:hover { color: var(--el-color-primary-light-3); }
+.issue-view-link:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 3px; border-radius: 2px; }
 .el-alert, .el-skeleton { margin-top: 20px; }
 @media (max-width: 768px) {
   .report-heading { gap: 12px; }

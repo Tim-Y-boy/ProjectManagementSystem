@@ -1,3 +1,4 @@
+import { ProjectIssuesModule } from './modules/project-issues/project-issues.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -25,6 +26,7 @@ import { HolidaysModule } from './modules/holidays/holidays.module';
     DepartmentsModule,
     FeishuModule,
     TasksModule,
+    ProjectIssuesModule,
     BotModule,
     HolidaysModule,
   ],

@@ -7,6 +7,7 @@ import { currentWeeklyMonday, weeklyMonday, weeklyPriority } from '@/utils/proje
 import WeeklyReportEditor from '@/components/weekly/WeeklyReportEditor.vue';
 import WeeklyWeekSelect from '@/components/weekly/WeeklyWeekSelect.vue';
 import UserAvatar from '@/components/UserAvatar.vue';
+import IssueCreateButton from '@/components/issues/IssueCreateButton.vue';
 import { useWeeklyReportUnreadStore } from '@/stores/weeklyReportUnread';
 const route = useRoute();
 const router = useRouter();
@@ -100,7 +101,11 @@ function close() { router.push({ path: route.path, query: { tab:'weekly', ...(ro
         <p v-if="row.coordination" class="excerpt"><strong>需协调：</strong><span class="excerpt-text">{{ row.coordination }}</span></p>
         <p v-if="row.nextWeek" class="excerpt"><strong>下周安排：</strong><span class="excerpt-text">{{ row.nextWeek }}</span></p>
         </div>
-        <el-button :type="section.key === 'write' ? 'primary' : 'default'" size="large" class="report-action" :aria-label="`${row.projectName}：${section.key === 'write' ? '填写周报' : '查看周报'}`" @click="open(row)">{{ section.key === 'write' ? (row.status === 'missing' ? '填写周报' : '继续编辑') : '查看周报' }} <span aria-hidden="true">→</span></el-button>
+        <div class="report-actions">
+          <el-button :type="section.key === 'write' ? 'primary' : 'default'" size="large" class="report-action" :aria-label="`${row.projectName}：${section.key === 'write' ? '填写周报' : '查看周报'}`" @click="open(row)">{{ section.key === 'write' ? (row.status === 'missing' ? '填写周报' : '继续编辑') : '查看周报' }} <span aria-hidden="true">→</span></el-button>
+          <IssueCreateButton v-if="!auth.readOnly && (row.canEdit || auth.has('admin') || auth.has('leader') || auth.has('dept_head'))" :project-id="row.projectId" />
+          <el-button @click="router.push({path:route.path,query:{tab:'issues',projectId:String(row.projectId)}})">查看问题台账</el-button>
+        </div>
       </article>
       </section>
     </template>
@@ -124,6 +129,8 @@ function close() { router.push({ path: route.path, query: { tab:'weekly', ...(ro
 .card-top h4 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
 .report-action { min-width: 144px; flex-shrink: 0; font-weight: 600; }
 .report-action span { margin-left: 10px; }
+.report-actions { display:flex; flex-direction:column; gap:8px; flex-shrink:0; }
+.report-actions :deep(.el-button) { margin-left:0; }
 .week-filter { display:flex; gap:8px; align-items:center; min-width:0; }
 .filter-label { flex-shrink:0; white-space:nowrap; }
 .report-department::before,.report-period::before { content:'·'; margin-right:6px; }

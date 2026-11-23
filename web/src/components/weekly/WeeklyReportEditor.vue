@@ -7,6 +7,8 @@ import { useAuthStore } from '@/stores/auth';
 import { useRefreshStore } from '@/stores/refresh';
 import { formatBeijingTime } from '@/utils/date-time';
 import WeeklyEvidence from './WeeklyEvidence.vue';
+import IssueWeeklyTable from '@/components/issues/IssueWeeklyTable.vue';
+import { needsIssueProgress, projectIssuesApi } from '@/api/project-issues';
 import WeeklyChangeComparison from './WeeklyChangeComparison.vue';
 import WeeklyWeekSelect from './WeeklyWeekSelect.vue';
 const props = defineProps<{ detail: WeeklyDetail }>();
@@ -43,12 +45,13 @@ onUnmounted(() => { window.removeEventListener('resize', fitWorkspace); resizeOb
 const baseline = ref<WeeklyForm>({ ...form.value });
 const localVersion = ref(props.detail.version);
 const submitting = ref(false);
+const submittingProgress = ref<number | null>(null);
 const savedAt = ref('');
 const autosavePaused = ref(false);
 let ownResponseVersion = -1;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingSave: Promise<boolean> | undefined;
-const readForm = (value: WeeklyDetail): WeeklyForm => ({ overallStatus: initialStatus(value), achievements: value.achievements || '', risks: value.risks || '', coordination: value.coordination || '', nextWeek: value.nextWeek || '' });
+const readForm = (value: WeeklyDetail): WeeklyForm => ({ overallStatus: initialStatus(value), achievements: value.achievements || '', risks: value.risks || '', coordination: value.coordination || '', nextWeek: value.nextWeek || '', issueProgress: (value.issueProgress || []).map(r=>({...r})) });
 watch(() => props.detail, value => {
   if (value.version === ownResponseVersion) { ownResponseVersion = -1; return; }
   amending.value = false;
@@ -59,6 +62,11 @@ watch(() => props.detail, value => {
 }, { immediate: true });
 watch(() => form.value.overallStatus, () => { statusError.value = ''; });
 const dirty = computed(() => JSON.stringify(form.value) !== JSON.stringify(baseline.value));
+const hasOpenIssues = computed(() => (form.value.issueProgress || []).some(row => row.status !== 'closed'));
+const normalStatusDisabledReason = '项目有未关闭的问题或风险，暂不能选择正常推进';
+watch([hasOpenIssues, editable, () => form.value.overallStatus], () => {
+  if (editable.value && hasOpenIssues.value && !['risk', 'blocked'].includes(form.value.overallStatus)) form.value.overallStatus = 'risk';
+}, { immediate: true });
 watch(form, () => {
   clearTimeout(saveTimer);
   if (editable.value && dirty.value && !submitting.value && !autosavePaused.value) saveTimer = setTimeout(() => { void save(); }, 800);
@@ -105,6 +113,61 @@ async function canLeave() {
 onBeforeRouteLeave(canLeave);
 onBeforeRouteUpdate(canLeave);
 function close() { emit('close'); }
+async function submitProgress(issueId: number) {
+  if (submitting.value || submittingProgress.value || !editable.value) return;
+  const row = form.value.issueProgress?.find(item => item.id === issueId);
+  const content = row?.pendingProgress?.trim();
+  if (!content) return;
+  submittingProgress.value = issueId;
+  submitting.value = true;
+  let progressSubmitted = false;
+  try {
+    if (!await save()) return;
+    const issue = await projectIssuesApi.detail(issueId);
+    // Persist removal of the draft first so later report submission cannot append it again.
+    form.value.issueProgress = form.value.issueProgress?.map(item => item.id === issueId ? {...item,pendingProgress:''} : item);
+    if (!await save()) {
+      form.value.issueProgress = form.value.issueProgress?.map(item => item.id === issueId ? {...item,pendingProgress:content} : item);
+      return;
+    }
+    await projectIssuesApi.act(issueId,{action:'progress',content,version:issue.version});
+    progressSubmitted = true;
+    // The report endpoint groups ledger progress by its database date, without timezone conversion.
+    const report = await projectWeeklyReportsApi.detail(props.detail.projectId, props.detail.weekStart);
+    const submittedRow = report.issueProgress?.find(item => item.id === issueId);
+    if (!submittedRow) throw new Error('周报问题清单已变化，请重新打开周报');
+    form.value.issueProgress = form.value.issueProgress?.map(item => item.id === issueId ? {...submittedRow,pendingProgress:''} : item);
+    await save();
+    refresh.markProjectChanged();
+    ElMessage.success('进展已提交到问题台账');
+  } catch (e:any) {
+    if (progressSubmitted) {
+      error.value = '进展已提交，但周报刷新失败，请重新打开周报，无需重复提交';
+      ElMessage.warning(error.value);
+    } else {
+      ElMessage.error(e?.message || '进展提交失败，请查看台账确认后重试');
+      form.value.issueProgress = form.value.issueProgress?.map(item => item.id === issueId ? {...item,pendingProgress:content} : item);
+    }
+  } finally {
+    submitting.value = false;
+    submittingProgress.value = null;
+  }
+}
+async function issueCreated() {
+  const projectId = props.detail.projectId;
+  const weekStart = props.detail.weekStart;
+  try {
+    const value = await projectWeeklyReportsApi.detail(projectId, weekStart);
+    if (props.detail.projectId !== projectId || props.detail.weekStart !== weekStart) return;
+    // Only append new records; retain unsaved report text and progress edits.
+    const existing = form.value.issueProgress || [];
+    const ids = new Set(existing.map(row => row.id));
+    form.value.issueProgress = [...existing, ...(value.issueProgress || []).filter(row => !ids.has(row.id))];
+    refresh.markProjectChanged();
+  } catch (e: any) {
+    ElMessage.error(e?.message || '问题已创建，表格刷新失败，请保存周报后重新打开');
+  }
+}
 defineExpose({ close });
 async function submitReport() {
   if (!editable.value || submitting.value) return;
@@ -112,8 +175,12 @@ async function submitReport() {
   if (!form.value.achievements.trim() || !form.value.nextWeek.trim()) { error.value = '请填写本周成果与目标达成情况及下周重点安排'; return; }
   if (amending.value) {
     const original = readForm(props.detail);
-    if (Object.keys(original).every(key => original[key as keyof WeeklyForm].trim() === form.value[key as keyof WeeklyForm].trim())) { error.value = '请先修改周报内容，再提交审批'; return; }
+    if (JSON.stringify(original) === JSON.stringify(form.value)) { error.value = '请先修改周报内容，再提交审批'; return; }
     amendmentDialog.value = true;
+    return;
+  }
+  if ((form.value.issueProgress || []).some(needsIssueProgress)) {
+    error.value = '请填写所有处理中的问题与风险的本周进展';
     return;
   }
   try {
@@ -136,7 +203,7 @@ function startAmendment() {
   if (!props.detail.canRequestAmendment || auth.readOnly) return;
   const draft = props.detail.amendment;
   amending.value = true;
-  form.value = draft?.proposedContent && ['draft','rejected'].includes(draft.status) ? {...draft.proposedContent} : readForm(props.detail);
+  form.value = draft?.proposedContent && ['draft','rejected'].includes(draft.status) ? {...readForm(props.detail),...draft.proposedContent} : readForm(props.detail);
   baseline.value = {...form.value};
   amendmentReason.value = draft && ['draft','rejected'].includes(draft.status) ? draft.reason : '';
   localAmendmentVersion.value = draft?.status === 'draft' ? draft.draftVersion : 0;
@@ -190,16 +257,36 @@ async function reviewAmendment(approve: boolean) {
         <el-form v-else label-position="top" :disabled="submitting">
           <el-form-item label="项目整体状态" :required="editable" :error="statusError">
             <el-select v-if="editable" v-model="form.overallStatus" class="overall-status-select" :class="form.overallStatus ? `overall-status--${form.overallStatus}` : ''" placeholder="请选择项目整体状态" aria-required="true">
-              <el-option label="正常推进" value="normal"><span class="overall-status overall-status--normal">正常推进</span></el-option>
+              <el-option
+                label="正常推进"
+                value="normal"
+                :disabled="hasOpenIssues"
+                :class="{ 'normal-status-disabled-option': hasOpenIssues }"
+                :aria-label="hasOpenIssues ? normalStatusDisabledReason : undefined"
+              >
+                <el-tooltip
+                  v-if="hasOpenIssues"
+                  :content="normalStatusDisabledReason"
+                  effect="light"
+                  placement="top-start"
+                  popper-class="weekly-status-reason"
+                  :show-after="250"
+                >
+                  <span class="normal-status-disabled-label">正常推进</span>
+                </el-tooltip>
+                <span v-else class="overall-status overall-status--normal">正常推进</span>
+              </el-option>
               <el-option label="存在风险" value="risk"><span class="overall-status overall-status--risk">存在风险</span></el-option>
               <el-option label="已受阻" value="blocked"><span class="overall-status overall-status--blocked">已受阻</span></el-option>
             </el-select>
             <div v-else class="readonly-status overall-status" :class="form.overallStatus ? `overall-status--${form.overallStatus}` : 'is-empty'">{{ form.overallStatus ? {normal:'正常推进',risk:'存在风险',blocked:'已受阻'}[form.overallStatus] : '未填写' }}</div>
           </el-form-item>
-          <el-form-item label="本周成果与目标达成情况" :required="editable"><el-input v-model="form.achievements" type="textarea" :autosize="editable ? false : { minRows: 2, maxRows: 10 }" :readonly="!editable" :rows="4" :placeholder="editable ? '完成了什么，与计划有何差异；无进展请说明原因及下一步安排' : '未填写'" /></el-form-item>
-          <el-form-item label="问题、风险及处理措施" ><el-input v-model="form.risks" type="textarea" :autosize="editable ? false : { minRows: 2, maxRows: 10 }" :readonly="!editable" :rows="4" :placeholder="editable ? '处理措施、责任人和预计解决时间' : '未填写'" /></el-form-item>
+          <el-form-item class="summary-field" label="本周成果与目标达成情况" :required="editable"><el-input v-model="form.achievements" type="textarea" :autosize="editable ? false : { minRows: 2, maxRows: 10 }" :readonly="!editable" :rows="2" :placeholder="editable ? '完成了什么，与计划有何差异；无进展请说明原因及下一步安排' : '未填写'" /></el-form-item>
+          <el-form-item class="summary-field" label="下周重点安排 / 收尾与交接" :required="editable"><el-input v-model="form.nextWeek" type="textarea" :autosize="editable ? false : { minRows: 2, maxRows: 10 }" :readonly="!editable" :rows="2" :placeholder="editable ? '重点工作、责任人及预计完成时间；结项或终止项目填写收尾、交接或后续跟踪' : '未填写'" /></el-form-item>
+          <IssueWeeklyTable :project-id="detail.projectId" :model-value="form.issueProgress || []" @update:model-value="form.issueProgress=$event" @created="issueCreated" @submit-progress="submitProgress" :submitting-progress="submittingProgress" :readonly="!editable || amending" />
+          <template v-if="detail.status === 'submitted' && (detail.risks || detail.coordination)"><p class="muted">历史周报原填报内容</p>          <el-form-item label="问题、风险及处理措施" ><el-input v-model="form.risks" type="textarea" :autosize="editable ? false : { minRows: 2, maxRows: 10 }" :readonly="!editable" :rows="2" :placeholder="editable ? '处理措施、责任人和预计解决时间' : '未填写'" /></el-form-item>
           <el-form-item label="需要协调的事项"><el-input v-model="form.coordination" type="textarea" :autosize="editable ? false : { minRows: 2, maxRows: 10 }" :readonly="!editable" :rows="3" :placeholder="editable ? '希望谁解决什么问题（选填）' : '未填写'" /></el-form-item>
-          <el-form-item label="下周重点安排 / 收尾与交接" :required="editable"><el-input v-model="form.nextWeek" type="textarea" :autosize="editable ? false : { minRows: 2, maxRows: 10 }" :readonly="!editable" :rows="4" :placeholder="editable ? '重点工作、责任人及预计完成时间；结项或终止项目填写收尾、交接或后续跟踪' : '未填写'" /></el-form-item>
+</template>
         </el-form>
         <el-alert v-if="error" :title="error" type="error" :closable="false" />
         <div v-if="!amending && detail.amendment && ['pending','rejected'].includes(detail.amendment.status)" class="amendment-review">
@@ -241,6 +328,17 @@ async function reviewAmendment(approve: boolean) {
 .amendment-button { align-self:flex-start; margin-top:12px; }
 .overall-status { font-weight:600; }
 .overall-status--normal { color:var(--el-color-success); }
+.normal-status-disabled-option.el-select-dropdown__item { padding:0; }
+.normal-status-disabled-label { display:block; padding:0 20px; color:var(--el-text-color-disabled); cursor:not-allowed; }
+:global(.el-popper.is-light.weekly-status-reason) {
+  --el-popper-bg-color-light: var(--el-color-primary-light-9);
+  --el-border-color-light: var(--el-color-primary-light-7);
+  max-width: min(320px, calc(100vw - 24px));
+  box-sizing: border-box;
+  border-radius: var(--el-border-radius-base);
+  color: var(--el-text-color-regular);
+  box-shadow: var(--el-box-shadow-lighter);
+}
 .overall-status--risk { color:var(--el-color-warning); }
 .overall-status--blocked { color:var(--el-color-danger); }
 .overall-status-select.overall-status--normal :deep(.el-select__selected-item:not(.is-transparent)) { color:var(--el-color-success); font-weight:600; }
@@ -288,5 +386,21 @@ header,.actions { display:flex; gap:12px; align-items:center; flex-wrap:wrap; } 
 @media(min-width:769px) and (min-height:700px) {
   .view-workspace .evidence-panel { display:flex; flex-direction:column; max-height:var(--workspace-height); min-height:0; }
   .view-workspace .evidence-panel > :deep(.evidence) { min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+}
+.management-panel :deep(.issue-weekly) { flex:0 0 auto; }
+@media(min-width:769px) and (min-height:700px) {
+  .report-workspace .management-panel { overflow: hidden; }
+  .report-workspace .management-panel > .el-form { display:flex; flex-direction:column; gap:10px; flex:1 1 auto; overflow-y:auto; padding:2px 6px 4px 0; }
+  .report-workspace .management-panel :deep(.el-form-item) { flex:none; margin-bottom:0; }
+  .report-workspace .management-panel :deep(.el-textarea) { height:auto; }
+  .report-workspace .management-panel :deep(.el-textarea__inner) { height:auto; min-height:56px!important; }
+  .report-workspace .management-panel :deep(.summary-field) { flex:1 0 124px; min-height:124px; display:flex; flex-direction:column; }
+  .report-workspace .management-panel :deep(.summary-field .el-form-item__content) { flex:1; min-height:96px; }
+  .report-workspace .management-panel :deep(.summary-field .el-textarea), .report-workspace .management-panel :deep(.summary-field .el-textarea__inner) { height:100%; min-height:96px!important; }
+  .report-workspace .submit-hint { margin-top:8px; font-size:12px; }
+  .report-workspace .actions { margin-top:8px; padding-bottom:2px; }
+}
+@media(max-width:768px), (max-height:699px) {
+  .report-workspace .management-panel > .actions { position:sticky;bottom:0;z-index:3;padding:10px 0;background:var(--el-bg-color); }
 }
 </style>

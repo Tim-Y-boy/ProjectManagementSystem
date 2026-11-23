@@ -1,6 +1,6 @@
 import { Notification } from '../../entities/notification.entity';
 
-export const REVIEW_NOTIFICATION_TYPES = ['plan_change_submitted', 'plan_change_owner_approved', 'task_submitted_acceptance', 'closure_review', 'closure_peer_review', 'reopen_review', 'weekly_amendment_review'];
+export const REVIEW_NOTIFICATION_TYPES = ['plan_change_submitted', 'plan_change_owner_approved', 'task_submitted_acceptance', 'closure_review', 'closure_peer_review', 'reopen_review', 'weekly_amendment_review', 'issue_close_review'];
 export type ReviewResult = { label: string; color: string; at?: Date | string; reviewer?: string; path?: string };
 const outcome = (status: string, at?: Date | string, reviewer?: string): ReviewResult | null => {
   if (['approved', 'done', 'voided'].includes(status)) return { label: '已审核 · 已通过', color: 'green', at, reviewer };
@@ -17,6 +17,23 @@ export async function resolveReviewResult(n: Notification, query: (sql: string, 
 }
 
 async function resolveRecordedReviewResult(n: Notification, query: (sql: string, args: any[]) => Promise<any[]>): Promise<ReviewResult | null> {
+  if (n.type === 'issue_close_review') {
+    const rows = await query(`SELECT decision.kind,decision.created_at,u.name AS reviewer_name,c.payload->>'path' AS path
+      FROM closure_notices c
+      JOIN project_issue_nodes request ON request.id::text=c.payload->>'nodeId' AND request.kind='close_request'
+      JOIN LATERAL (SELECT kind,created_at,user_id FROM project_issue_nodes
+        WHERE issue_id=request.issue_id AND id>request.id AND kind IN ('approved','rejected','close_request')
+        ORDER BY id LIMIT 1) decision ON decision.kind IN ('approved','rejected')
+      LEFT JOIN users u ON u.id=decision.user_id
+      WHERE c.kind='issue_close_review' AND c.project_id=$1 AND
+        (($2::bigint IS NOT NULL AND c.id=$2) OR ($2::bigint IS NULL AND c.recipient_id=$3
+          AND c.sent_at BETWEEN $4::timestamptz-interval '30 seconds' AND $4::timestamptz+interval '30 seconds'
+          AND starts_with($5,(c.payload->>'title')||chr(10)||(c.payload->>'text')))) LIMIT 2`,
+      [n.projectId,n.response?.reviewRef?.noticeId || null,n.response?.originalRecipientId || n.recipientId,n.sentAt,n.content]);
+    if (rows.length !== 1) return null;
+    const r = rows[0];
+    return { ...outcome(r.kind,r.created_at,r.reviewer_name), path:r.path };
+  }
   if (n.type === 'weekly_amendment_review') {
     const noticeId=n.response?.reviewRef?.noticeId;
     // Older messages omitted reviewRef. Match the exact queued message and delivery

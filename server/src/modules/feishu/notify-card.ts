@@ -11,6 +11,16 @@ export type NotifyBlock = {
   tasks: NotifyTask[];
 };
 
+export function appendNotifyCardButton(card: Record<string, any>, label: string, url: string | null) {
+  if (!url) return;
+  const button = { tag: 'button', text: { tag: 'plain_text', content: label }, type: 'primary' };
+  if (card.schema === '2.0') {
+    card.body.elements.push({ ...button, behaviors: [{ type: 'open_url', default_url: url }] });
+  } else {
+    card.elements.push({ tag: 'action', actions: [{ ...button, url }] });
+  }
+}
+
 export function buildNotifyCard(options: {
   title: string;
   template: 'blue' | 'green' | 'orange' | 'red' | 'wathet';
@@ -147,20 +157,7 @@ export function buildNotifyCard(options: {
       elements: [{ tag: 'plain_text', content: options.note }],
     });
   }
-  if (options.action?.url) {
-    elements.push({
-      tag: 'action',
-      actions: [
-        {
-          tag: 'button',
-          text: { tag: 'plain_text', content: options.action.label },
-          type: 'primary',
-          url: options.action.url,
-        },
-      ],
-    });
-  }
-  return {
+  const card = {
     config: { wide_screen_mode: true },
     header: {
       template: options.template,
@@ -168,4 +165,6 @@ export function buildNotifyCard(options: {
     },
     elements,
   };
+  if (options.action) appendNotifyCardButton(card, options.action.label, options.action.url);
+  return card;
 }

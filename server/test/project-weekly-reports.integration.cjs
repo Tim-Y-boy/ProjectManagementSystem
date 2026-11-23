@@ -28,7 +28,8 @@ async function main() {
     await db.query(`INSERT INTO project_owners(project_id,user_id) VALUES(1,2)`);
     await db.query(`INSERT INTO tasks(id,project_id,title,creator_id,assignee_id,status,due_at,created_at) VALUES(1,1,'Evidence task',1,3,'doing','2026-11-06','2026-11-02')`);
     await db.query(`INSERT INTO task_daily_updates(project_id,task_id,user_id,work_date,content) VALUES(1,1,3,'2026-11-03','Original evidence')`);
-    const svc = new ProjectWeeklyReportsService(db,{recipient:async()=>null});
+    const triggeredIssueNotices = [];
+    const svc = new ProjectWeeklyReportsService(db,{recipient:async()=>null,triggerIssueNotices:keys=>triggeredIssueNotices.push(...keys)});
     await db.query(`INSERT INTO tasks(id,project_id,title,creator_id,assignee_id,status,created_at) VALUES
       (901,1,'Active with history',1,3,'doing','2026-10-01'),
       (902,1,'Completed with history',1,3,'done','2026-10-01'),
@@ -280,6 +281,44 @@ async function main() {
     assert.equal((await closure.missingWeeklyReports(10,db.manager)).length,0,'mixed completed and postponed tasks do not block closure');
     assert.equal((await svc.list(owner,{projectId:10,weekStart:'2026-12-21'})).length,0,'persisted missing report is hidden for mixed idle project');
     assert.equal((await svc.detail(owner,10,'2026-12-14')).requiresReport,false,'mixed idle project retains draft without requiring submission');
+
+    // Issues continue weekly obligations after all execution tasks have finished.
+    const [issue] = await db.query(`INSERT INTO project_issues(project_id,title,kind,stage,owner_id,approver_id,created_by,created_at)
+      VALUES(1,'Outstanding evidence','issue','Acceptance',1,2,1,'2026-12-21T01:00:00Z') RETURNING id`);
+    assert.ok((await svc.todo(owner)).some(r=>r.projectId===1&&r.weekStart==='2026-12-21'));
+    let ir=await svc.detail(owner,1,'2026-12-21');assert.equal(ir.issueProgress.length,1);
+    const ib={...body,overallStatus:'risk',weekStart:'2026-12-21',version:ir.version,issueProgress:ir.issueProgress};
+    await assert.rejects(()=>svc.save(owner,{...ib,overallStatus:'normal'},false),/整体状态/);
+    await assert.rejects(()=>svc.save(owner,{...ib,overallStatus:'normal'},true),/整体状态/);
+    await assert.rejects(()=>svc.save(owner,ib,true),/本周进展/);
+    assert.equal((await svc.detail(owner,1,'2026-12-21')).version,ir.version,'failed submit is atomic');
+    ib.issueProgress[0].pendingProgress='Supplier contacted';
+    ir=await svc.save(owner,ib,false);
+    assert.equal((await db.query('SELECT id FROM project_issue_nodes WHERE issue_id=$1',[issue.id])).length,0,'autosave does not create progress nodes');
+    assert.equal(triggeredIssueNotices.length,0,'autosave does not trigger issue notifications');
+    await db.query(`INSERT INTO project_issue_nodes(issue_id,kind,content,week_start,user_id) VALUES
+      ($1,'progress','Initial update','2026-12-21',1),($1,'progress','Second update','2026-12-21',1)`,[issue.id]);
+    const [draftIssue] = (await svc.detail(owner,1,'2026-12-21')).issueProgress;
+    assert.equal(draftIssue.pendingProgress,'Supplier contacted');
+    assert.equal(draftIssue.progressEntries.length,2);
+    ir=await svc.save(owner,{...ib,version:ir.version},true);
+    assert.equal(ir.issueProgress[0].content,'Supplier contacted');
+    assert.deepEqual(ir.issueProgress[0].progressEntries.map(row=>row.content),['Initial update','Second update','Supplier contacted']);
+    assert.equal(triggeredIssueNotices.length,1);
+    const [progressNotice] = await db.query('SELECT recipient_id,payload FROM closure_notices WHERE event_key=$1',[triggeredIssueNotices[0]]);
+    assert.equal(Number(progressNotice.recipient_id),2);
+    assert.match(progressNotice.payload.text,/新增进展：Supplier contacted[\s\S]+来源：项目周报/);
+    await db.query(`INSERT INTO project_issue_nodes(issue_id,kind,content,week_start,user_id) VALUES($1,'progress','New development','2026-12-21',1)`,[issue.id]);
+    assert.equal((await svc.detail(owner,1,'2026-12-21')).issueProgress[0].content,'Supplier contacted','submitted report retains snapshot');
+    await assert.rejects(()=>closure.assertWeeklyReportsSubmitted(1,db.manager),/问题或风险未关闭/);
+    const {TasksService}=require('../src/modules/tasks/tasks.service');
+    const daily=Object.create(TasksService.prototype);daily.tasks={query:db.query.bind(db)};
+    const builder=new Proxy({}, {get:(_,name)=>name==='getRawMany'?async()=>[]:()=>builder});
+    daily.dailyUpdates={createQueryBuilder:()=>builder};
+    const digest=await daily.queryDailyReport('2026-12-21');
+    assert.ok(digest.issues.some(r=>Number(r.id)===Number(issue.id)),'daily digest includes unresolved issues even with no task progress');
+    const scopedDigest=await daily.queryDailyReport('2026-12-21',undefined,4);
+    assert.equal(scopedDigest.issues.length,0,'daily issue digest respects project scope');
     console.log('project weekly report isolated PostgreSQL integration passed');
   } finally {
     if(db?.isInitialized) await db.destroy();

@@ -24,10 +24,12 @@ export function weekNeedsExecutionReportSql(projectId: string, week: string) {
       OR (SELECT l.to_status FROM task_logs l WHERE l.task_id=t.id
         AND l.action<>'auto_rollup' AND l.to_status IS NOT NULL AND l.created_at < ${end}
         ORDER BY l.created_at DESC,l.id DESC LIMIT 1) IN ('doing','pending_accept'))))`;
-  return `NOT ${postponed} AND NOT (EXISTS(SELECT 1 FROM tasks t WHERE ${leaf})
+  return `(EXISTS(SELECT 1 FROM project_issues issue WHERE issue.project_id=${projectId}
+    AND issue.created_at < ${end} AND (issue.closed_at IS NULL OR issue.closed_at >= ${start}))
+    OR (NOT ${postponed} AND NOT (EXISTS(SELECT 1 FROM tasks t WHERE ${leaf})
     AND NOT EXISTS(SELECT 1 FROM tasks t WHERE ${leaf}
       AND (t.status<>'done' OR t.completed_at IS NULL
-        OR t.completed_at >= ((${week})::date::timestamp AT TIME ZONE 'Asia/Shanghai'))))`;
+        OR t.completed_at >= ((${week})::date::timestamp AT TIME ZONE 'Asia/Shanghai'))))))`;
 }
 export function eligibleWeeksSql(scope: { week?: string; project?: string; deferExecutionCheck?: boolean } = {}) {
   const first = "date_trunc('week',settings.enabled_at AT TIME ZONE 'Asia/Shanghai')";

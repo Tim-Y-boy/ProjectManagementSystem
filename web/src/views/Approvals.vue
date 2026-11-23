@@ -31,6 +31,7 @@ function backToList() {
 }
 function openRecord(row: any) {
   if (tab.value === 'mine') unread.markSeen(row);
+  if (row.kind === 'issue-close') { router.push(route.meta.mobile ? '/mobile'+row.path : row.path); return; }
   if (row.kind === 'weekly-amendment') { weeklyRecord.value = row; return; }
   const url = new URL(row.path, window.location.origin);
   const query = Object.fromEntries(url.searchParams.entries());
@@ -42,7 +43,7 @@ function refillChange(row: any) {
   if (changeId) void router.push({ path: '/tasks', query: { copyChange: changeId } });
 }
 const kind = ref(route.query.tab === 'termination' ? 'termination' : '');
-const kinds = [{ value: 'termination', label: '项目终止' }, { value: 'weekly-amendment', label: '周报修改' }, { value: 'confirm', label: '任务确认' }, { value: 'accept', label: '任务验收' }, { value: 'change', label: '计划变更' }, { value: 'closure', label: '项目结项' }, { value: 'reopen', label: '项目重开' }];
+const kinds = [{ value:'issue-close',label:'问题关闭' },{ value: 'termination', label: '项目终止' }, { value: 'weekly-amendment', label: '周报修改' }, { value: 'confirm', label: '任务确认' }, { value: 'accept', label: '任务验收' }, { value: 'change', label: '计划变更' }, { value: 'closure', label: '项目结项' }, { value: 'reopen', label: '项目重开' }];
 const rows = ref<any[]>([]);
 const loading = ref(false);
 const error = ref('');
@@ -105,7 +106,7 @@ onActivated(load);
 
 <template>
   <div class="approvals">
-    <header><div><h2>审批管理</h2><p>任务确认、验收、计划变更、结项、终止及周报修改，统一在这里处理。</p></div><el-button @click="reload" :loading="loading">刷新</el-button></header>
+    <header><div><h2>审批管理</h2><p>任务确认、验收、计划变更、结项、终止、问题关闭及周报修改，统一在这里处理。</p></div><el-button @click="reload" :loading="loading">刷新</el-button></header>
     <div class="approval-tools">
       <nav aria-label="审批分类"><button v-for="item in auth.readOnly ? [{ value: 'related', label: '全部审批' }] : [{ value: 'pending', label: '待我审批' }, { value: 'history', label: '我已审批' }, { value: 'mine', label: '我发起的' }, { value: 'related', label: '与我相关' }]" :key="item.value" :class="{ active: tab === item.value }" :aria-pressed="tab === item.value" @click="select(item.value)">{{ item.label }}<span v-if="item.value === 'mine' && unread.unread" class="unread-dot" aria-label="有未读审批结果" /></button></nav>
       <el-select v-model="kind" placeholder="全部审批类型" clearable aria-label="审批类型" style="width:180px"><el-option v-for="item in kinds" :key="item.value" :value="item.value" :label="item.label" /></el-select>

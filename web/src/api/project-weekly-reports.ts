@@ -1,3 +1,4 @@
+import type { IssueWeeklyRow } from './project-issues';
 import { http } from './request';
 
 export interface WeeklyContent {
@@ -6,6 +7,7 @@ export interface WeeklyContent {
   risks: string;
   coordination: string;
   nextWeek: string;
+  issueProgress?: IssueWeeklyRow[];
 }
 export interface WeeklyReport extends WeeklyContent {
   projectId: number; projectName: string; deptId: number | null; deptName: string;

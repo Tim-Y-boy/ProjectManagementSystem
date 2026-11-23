@@ -1,9 +1,11 @@
+import { weeklyIssues, validateIssueDrafts, submitIssueProgress } from '../project-issues/issue-weekly';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { enqueueWeeklyAmendmentReviewSql } from './weekly-amendment-notice';
 import { DataSource, EntityManager } from 'typeorm';
 import { JwtPayload } from '../auth/types';
 import { ClosuresService } from '../closures/closures.service';
+import { queueIssueNodeNotice } from '../project-issues/issue-notices';
 import { dailyReportProjectScope } from '../tasks/daily-report-scope';
 import { addDays, weekOf, weekWindow } from './project-weekly-reports.rules';
 
@@ -115,7 +117,7 @@ export class ProjectWeeklyReportsService {
     const row = (await this.list(user, {projectId,weekStart:week}))[0];
     if (!row) throw new NotFoundException('周报不存在或无查看权限');
     if (liveEvidence && !row.canEdit) throw new ForbiddenException('仅当前可编辑的项目负责人可查看执行依据');
-    const reports = await this.db.query(`SELECT id,evidence FROM project_weekly_reports WHERE project_id=$1 AND week_start=$2`, [projectId,row.weekStart]);
+    const reports = await this.db.query(`SELECT id,evidence,issue_drafts FROM project_weekly_reports WHERE project_id=$1 AND week_start=$2`, [projectId,row.weekStart]);
     const report = reports[0];
     const isGm = Number(await this.closures.recipient('gm')) === Number(user.userId);
     const amendments = report && (row.canRequestAmendment || isGm) ? await this.db.query(`SELECT a.id,a.status,a.reason,a.comment,a.created_at AS "createdAt",a.reviewed_at AS "reviewedAt",
@@ -125,7 +127,7 @@ export class ProjectWeeklyReportsService {
       u.name AS "requesterName",v.name AS "approverName" FROM project_weekly_report_amendments a
       JOIN users u ON u.id=a.requester_id JOIN users v ON v.id=a.approver_id WHERE a.report_id=$1 ORDER BY a.id DESC`, [report.id]) : [];
     const amendment = amendments[0] || null;
-    return {...row, amendment, canRequestAmendment: row.canRequestAmendment && amendment?.status !== 'pending',
+    return {...row, issueProgress: row.status === 'submitted' ? (report?.evidence?.issueProgress || []) : await weeklyIssues(this.db.manager,projectId,row.weekStart,report?.issue_drafts || []), amendment, canRequestAmendment: row.canRequestAmendment && amendment?.status !== 'pending',
       canReviewAmendment: !user.readOnly && amendment?.status === 'pending' && isGm,
       evidence: row.status === 'submitted' && report?.evidence ? report.evidence : await this.evidence(projectId,row.weekStart)};
   }
@@ -171,6 +173,7 @@ export class ProjectWeeklyReportsService {
       if (body.version !== report.version) throw new ConflictException('周报已变化，请刷新后重试');
       if ((await m.query("SELECT 1 FROM project_weekly_report_amendments WHERE report_id=$1 AND status='pending'", [report.id])).length) throw new ConflictException('已有修改申请待审批');
       const original = {overallStatus:report.overall_status || '',achievements:report.achievements,risks:report.risks,coordination:report.coordination,nextWeek:report.next_week};
+      if ((report.evidence?.issueProgress || []).some(issue => issue.status !== 'closed') && !['risk','blocked'].includes(proposed.overallStatus)) throw new BadRequestException('周报存在未关闭的问题或风险，项目整体状态只能选择存在风险或已受阻');
       if (submit && Object.keys(original).every(key => original[key] === proposed[key])) throw new BadRequestException('请先修改周报内容，再提交审批');
       const [draft] = await m.query("SELECT * FROM project_weekly_report_amendments WHERE report_id=$1 AND status='draft' FOR UPDATE", [report.id]);
       if ((draft?.draft_version || 0) !== body.draftVersion) throw new ConflictException('修改稿已被其他负责人更新，请刷新后重试');
@@ -209,6 +212,7 @@ export class ProjectWeeklyReportsService {
         if (report.status !== 'submitted' || report.version !== request.original_report.version) throw new ConflictException('周报已变化，请刷新');
         if (!request.proposed_content) throw new ConflictException('申请缺少修改内容，请退回后重新申请');
         const proposed = this.content(request.proposed_content,true);
+        if ((report.evidence?.issueProgress || []).some(issue => issue.status !== 'closed') && !['risk','blocked'].includes(proposed.overallStatus)) throw new BadRequestException('周报存在未关闭的问题或风险，项目整体状态只能选择存在风险或已受阻');
         await m.query(`UPDATE project_weekly_reports SET overall_status=$2,achievements=$3,risks=$4,coordination=$5,next_week=$6,
           version=version+1,updated_by=$7,updated_at=now() WHERE id=$1`,
           [report.id,proposed.overallStatus,proposed.achievements,proposed.risks,proposed.coordination,proposed.nextWeek,request.requester_id]);
@@ -235,6 +239,7 @@ export class ProjectWeeklyReportsService {
     weekWindow(week);
     if (!Number.isInteger(body.version) || body.version < 0) throw new BadRequestException('请携带当前版本号');
     if ((submit || body.overallStatus) && !['normal','risk','blocked'].includes(body.overallStatus)) throw new BadRequestException('请选择项目整体状态');
+    const issueDrafts = validateIssueDrafts(body.issueProgress);
     const content: any = {};
     for (const key of ['achievements','risks','coordination','nextWeek']) {
       if (body[key] != null && typeof body[key] !== 'string') throw new BadRequestException('周报内容必须为文字');
@@ -242,9 +247,11 @@ export class ProjectWeeklyReportsService {
       if (content[key].length > 20000) throw new BadRequestException('单项内容不能超过20000字');
     }
     if (submit && (!content.achievements || !content.nextWeek)) throw new BadRequestException('请填写本周成果与目标达成情况及下周重点安排');
+    const issueNoticeKeys: string[] = [];
     await this.db.transaction(async m => {
       await m.query('SELECT pg_advisory_xact_lock(781260, 30)');
       // Keep concurrent saves and the Monday delivery from reading different content.
+      await m.query('SELECT pg_advisory_xact_lock(21017,hashtext($1))',[String(projectId)]);
       await m.query(`SELECT id FROM projects WHERE id=$1 FOR UPDATE`, [projectId]);
       const now = new Date();
       const row = (await this.rows(user,now,m)).find((r: any) => r.projectId === projectId && r.weekStart === week);
@@ -253,15 +260,25 @@ export class ProjectWeeklyReportsService {
       const [existing] = await m.query(`SELECT * FROM project_weekly_reports WHERE project_id=$1 AND week_start=$2 FOR UPDATE`, [projectId,week]);
       if (existing.status === 'submitted') throw new ForbiddenException('周报已提交，无法更改');
       if (existing.version !== body.version) throw new ConflictException('周报已被其他负责人修改，请刷新后重试');
-      const evidence = await this.evidence(projectId,week,m);
+      const liveIssues = await weeklyIssues(m,projectId,week);
+      if (liveIssues.some(issue => issue.status !== 'closed') && body.overallStatus === 'normal') throw new BadRequestException('存在未关闭的问题或风险，项目整体状态只能选择存在风险或已受阻');
+      const overallStatus = liveIssues.some(issue => issue.status !== 'closed') ? (body.overallStatus || 'risk') : (body.overallStatus || null);
+      if (issueDrafts.some(d => !liveIssues.some(r => r.id === d.id))) throw new BadRequestException('问题不属于该项目或周次');
+      const issueProgress = submit ? await submitIssueProgress(m,projectId,week,user.userId,issueDrafts, async nodeId => {
+        const key = await queueIssueNodeNotice(m,nodeId,'weekly');
+        if (key) issueNoticeKeys.push(key);
+      }) : liveIssues;
+      const evidence = {...await this.evidence(projectId,week,m),issueProgress};
+      await m.query('UPDATE project_weekly_reports SET issue_drafts=$3::jsonb WHERE project_id=$1 AND week_start=$2',[projectId,week,JSON.stringify(submit?[]:issueDrafts)]);
       await m.query(`UPDATE project_weekly_reports SET status=$3,overall_status=$4,achievements=$5,risks=$6,
         coordination=$7,next_week=$8,version=version+1,evidence=$9::jsonb,submitted_at=$10,
         submitted_by=CASE WHEN $10::timestamptz IS NOT NULL THEN $11::bigint ELSE NULL END,updated_by=$11,updated_at=$12
         WHERE project_id=$1 AND week_start=$2 RETURNING *`,
-        [projectId,week,submit ? 'submitted' : 'draft',body.overallStatus || null,content.achievements,content.risks,content.coordination,content.nextWeek,
+        [projectId,week,submit ? 'submitted' : 'draft',overallStatus,content.achievements,content.risks,content.coordination,content.nextWeek,
           evidence ? JSON.stringify(evidence) : null, submit ? now : null,user.userId,now]);
 
     });
+    if (issueNoticeKeys.length) this.closures.triggerIssueNotices(issueNoticeKeys);
     return this.detail(user,projectId,week);
   }
 

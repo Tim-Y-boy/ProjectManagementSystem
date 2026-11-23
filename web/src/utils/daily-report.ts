@@ -15,7 +15,7 @@ export interface DailyReportItem {
   nextPlan: string | null;
   createdAt: string;
 }
-export interface DailyReport { date: string; items: DailyReportItem[] }
+export interface DailyReport { date: string; items: DailyReportItem[]; issues?: { id:number;projectId:number;projectName:string;title:string;ownerName:string;status:string;latestContent:string }[] }
 
 export function reportExcerpt(content: string, limit = 76) {
   const text = content.replace(/\s+/g, ' ').trim();

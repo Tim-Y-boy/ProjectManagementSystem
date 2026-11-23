@@ -3,7 +3,7 @@ export type InboxFilter = 'all' | InboxCategory;
 export interface InboxItem {
   key: string; category: InboxCategory; title: string; project: string; projectId?: string | number; description: string;
   action: string; path: string; mobilePath?: string; date?: string; startAt?: string; dueAt?: string; identity?: string; assignees?: string; taskId?: number;
-  approvalType?: 'change' | 'accept' | 'confirm' | 'closure' | 'reopen' | 'termination' | 'weekly-amendment';
+  approvalType?: 'change' | 'accept' | 'confirm' | 'closure' | 'reopen' | 'termination' | 'weekly-amendment' | 'issue-close';
   done?: boolean; noticeId?: number; acknowledge?: string; weeklyNotices?: any[]; risk?: number; status?: string; warning?: string;
 }
 export interface InboxProjectGroup { key: string; name: string; rows: InboxItem[]; overdue: number; weekly: number }
@@ -56,6 +56,12 @@ export function approvalDetailPath(path: string): string {
 // Weekly reminders have already been merged by task; each actionable task counts once.
 export function buildInbox(data: any, groups: any[], notices: any[], ready: any[], today = beijingToday()): InboxItem[] {
   const rows: InboxItem[] = [];
+  for (const issue of data.issues || []) if (issue.status !== 'closed') {
+    const review=issue.status==='pending_close'&&Number(issue.approver_id)===Number(data.currentUserId);
+    if(!review&&Number(issue.owner_id)!==Number(data.currentUserId))continue;
+    const path='/daily-report?tab=issues&issueId='+issue.id;
+    rows.push({key:'issue-'+issue.id,category:review?'approve':'owned',approvalType:review?'issue-close':undefined,title:issue.title,project:issue.projectName,projectId:issue.project_id,description:review?'问题关闭申请待审批':'持续跟踪；每周进展与周报合并填写',action:review?'查看并审批':'查看问题',path,mobilePath:'/mobile'+path,status:review?'待关闭审批':'处理中'});
+  }
   for (const report of data.projectWeeklyReports || []) if (report.status !== 'submitted' && report.canEdit !== false) {
     const key = `project-weekly-${report.projectId}-${report.weekStart}`;
     const query = `tab=weekly&projectId=${encodeURIComponent(report.projectId)}&weekStart=${encodeURIComponent(report.weekStart)}`;

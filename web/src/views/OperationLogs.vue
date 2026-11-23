@@ -148,6 +148,9 @@ function payloadDetail(payload: Record<string, any> | null) {
 }
 
 const logSummary = (row: any) => logNote(row) || payloadDetail(row.payload) || payloadText(row.payload);
+const logSubject = (row: any) => row.action === 'issue_comment_delete'
+  ? row.payload?.issueTitle || `问题 #${row.payload?.issueId ?? '—'}`
+  : row.taskTitle || `任务 #${row.taskId}`;
 
 function openLogDetail(row: any) {
   selectedLog.value = row;
@@ -315,7 +318,7 @@ onActivated(() => {
             </template>
           </el-table-column>
           <el-table-column label="任务" min-width="210" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.taskTitle || `任务 #${row.taskId}` }}</template>
+            <template #default="{ row }">{{ logSubject(row) }}</template>
           </el-table-column>
           <el-table-column label="操作人" width="130">
             <template #default="{ row }">{{ operatorName(row) }}</template>
@@ -362,7 +365,7 @@ onActivated(() => {
       <div v-if="selectedLog" class="log-detail">
         <div class="detail-meta">
           <div><span>项目</span><strong :title="selectedLog.projectName || '未关联项目'">{{ selectedLog.projectName || '未关联项目' }}</strong></div>
-          <div><span>任务</span><strong :title="selectedLog.taskTitle || `任务 #${selectedLog.taskId}`">{{ selectedLog.taskTitle || `任务 #${selectedLog.taskId}` }}</strong></div>
+          <div><span>{{ selectedLog.action === 'issue_comment_delete' ? '问题' : '任务' }}</span><strong :title="logSubject(selectedLog)">{{ logSubject(selectedLog) }}</strong></div>
           <div><span>操作人</span><strong :title="operatorName(selectedLog)">{{ operatorName(selectedLog) }}</strong></div>
           <div><span>时间</span><strong>{{ formatTime(selectedLog.createdAt) }}</strong></div>
         </div>
