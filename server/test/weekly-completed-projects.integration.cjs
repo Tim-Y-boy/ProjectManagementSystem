@@ -13,6 +13,7 @@ async function main() {
     await client.query(`CREATE TEMP TABLE task_logs(id int,task_id int,action text,from_status text,to_status text,created_at timestamptz) ON COMMIT DROP`);
     await client.query(`CREATE TEMP TABLE task_daily_updates(project_id int,work_date date) ON COMMIT DROP`);
     await client.query(`CREATE TEMP TABLE task_assets(project_id int,created_at timestamptz) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE project_issues(project_id int,created_at timestamptz,closed_at timestamptz) ON COMMIT DROP`);
     const required = async week => (await client.query(`SELECT ${weekNeedsExecutionReportSql('1','$1')} AS required`,[week])).rows[0].required;
     assert.equal(await required('2026-11-09'),true,'no tasks is not considered fully completed');
     await client.query(`INSERT INTO tasks VALUES (1,1,NULL,'doing',NULL),(2,1,1,'done','2026-11-08T23:59:59+08:00'),(3,1,1,'cancelled',NULL)`);
@@ -55,6 +56,23 @@ async function main() {
     await new RepairIdleParentTasks1803300000000().up({ query: sql => client.query(sql) });
     assert.deepEqual((await client.query(`SELECT status FROM tasks WHERE id IN (1,4,5) ORDER BY id`)).rows.map(r=>r.status),['doing','todo','todo']);
     await new RepairIdleParentTasks1803300000000().up({ query: sql => client.query(sql) });
+    await client.query(`TRUNCATE tasks,task_logs`);
+    await client.query(`INSERT INTO tasks VALUES
+      (1,1,NULL,'doing',NULL,'2026-08-19'),
+      (2,1,1,'done','2026-08-28T09:00:00+08:00','2026-08-20'),
+      (3,1,1,'doing',NULL,'2026-12-01'),
+      (4,1,1,'todo',NULL,'2026-12-04')`);
+    await client.query(`INSERT INTO task_logs VALUES
+      (1,3,'transition','todo','doing','2026-11-30T00:00:00+08:00'),
+      (2,1,'auto_rollup','todo','doing','2026-11-30T00:00:00+08:00')`);
+    assert.equal(await required('2026-11-23'),false,'Monday start must not backfill the preceding idle week without earlier status logs');
+    assert.equal(await required('2026-11-30'),true,'early start still requires the actual execution week');
+    await client.query(`INSERT INTO task_logs VALUES (3,3,'confirm',NULL,'todo','2026-10-29T09:00:00+08:00')`);
+    assert.equal(await required('2026-11-23'),false,'earlier todo history also prevents backfilling');
+    await client.query(`UPDATE task_logs SET created_at='2026-11-29T23:59:59+08:00' WHERE id=1`);
+    assert.equal(await required('2026-11-23'),true,'early execution on Sunday requires that week despite a future planned start');
+    await client.query(`UPDATE task_logs SET created_at='2026-11-16T09:00:00+08:00' WHERE id=1`);
+    assert.equal(await required('2026-11-23'),true,'execution carried from an earlier week remains required');
     console.log('completed-project weekly obligation regression passed');
   } finally { await client.query('ROLLBACK'); await client.end(); }
 }

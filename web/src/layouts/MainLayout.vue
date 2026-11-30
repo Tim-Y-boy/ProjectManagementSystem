@@ -14,7 +14,7 @@ const router = useRouter();
 const mainRef = ref<any>(null);
 const scrollPositions = new Map<string, number>();
 // 这些页面自行监听深链接参数；清理参数不能替换实例、打断弹窗关闭。
-const pageKey = computed(() => ['tasks', 'closures', 'plan-changes', 'approvals'].includes(String(route.name)) ? route.path : route.fullPath);
+const pageKey = computed(() => ['tasks', 'closures', 'plan-changes', 'approvals', 'daily-report'].includes(String(route.name)) ? route.path : route.fullPath);
 
 const title = computed(() => (route.meta.title as string) || '');
 
@@ -126,7 +126,7 @@ function roleLabel(r: string) {
 
       <el-main ref="mainRef" class="main">
         <router-view v-slot="{ Component, route: currentRoute }">
-          <KeepAlive :max="12">
+          <KeepAlive :max="12" exclude="WorkReports">
             <component :is="Component" :key="pageKey" />
           </KeepAlive>
         </router-view>

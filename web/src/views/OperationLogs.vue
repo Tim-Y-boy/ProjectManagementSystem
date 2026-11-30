@@ -63,6 +63,9 @@ const STATUS_META: Record<string, string> = {
   done: '已完成',
   rejected: '已退回',
   cancelled: '已取消',
+  missing: '未填写',
+  draft: '草稿',
+  submitted: '已提交',
 };
 
 const actionOptions = computed(() =>
@@ -111,6 +114,9 @@ function visibleLogChanges(payload: Record<string, any> | null) {
 function formatChangeValue(change: { field: string; value: any }) {
   const value = change.value;
   if (value == null || value === '') return '未设置';
+  if (change.field === 'overallStatus') return ({normal:'正常推进',risk:'存在风险',blocked:'已受阻'} as Record<string,string>)[value] || String(value);
+  if (change.field === 'issueProgress') return Array.isArray(value) && value.length
+    ? value.map(row => `问题 #${row.id}：${row.content || '无待提交进展'}`).join('\n') : '无待提交进展';
   if (change.field === 'assigneeIds' || change.field === 'acceptorIds') {
     const ids = Array.isArray(value) ? value : [];
     if (!ids.length) return '未分配';
@@ -148,9 +154,10 @@ function payloadDetail(payload: Record<string, any> | null) {
 }
 
 const logSummary = (row: any) => logNote(row) || payloadDetail(row.payload) || payloadText(row.payload);
-const logSubject = (row: any) => row.action === 'issue_comment_delete'
+const logSubject = (row: any) => row.action.startsWith('issue_comment')
   ? row.payload?.issueTitle || `问题 #${row.payload?.issueId ?? '—'}`
-  : row.taskTitle || `任务 #${row.taskId}`;
+  : row.action.startsWith('weekly_report_') ? `${row.payload?.weekStart || ''} 周报`
+    : row.taskTitle || `任务 #${row.taskId}`;
 
 function openLogDetail(row: any) {
   selectedLog.value = row;
@@ -242,7 +249,7 @@ onActivated(() => {
             </span>
             <div>
               <div class="card-title">操作日志</div>
-              <div class="card-subtitle">请选择具体项目后查看最近 300 条操作记录，可追溯任务开始、验收、退回及计划变更。</div>
+              <div class="card-subtitle">请选择具体项目后查看最近 300 条操作记录，可追溯任务、计划变更、周报保存与提交、问题留言及回复。</div>
             </div>
           </div>
           <el-button :loading="loading" @click="reloadFromFirstPage">
@@ -317,7 +324,7 @@ onActivated(() => {
               <el-tag :type="logActionMeta(row).type" size="small">{{ logActionMeta(row).label }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="任务" min-width="210" show-overflow-tooltip>
+          <el-table-column label="操作对象" min-width="210" show-overflow-tooltip>
             <template #default="{ row }">{{ logSubject(row) }}</template>
           </el-table-column>
           <el-table-column label="操作人" width="130">
@@ -365,7 +372,7 @@ onActivated(() => {
       <div v-if="selectedLog" class="log-detail">
         <div class="detail-meta">
           <div><span>项目</span><strong :title="selectedLog.projectName || '未关联项目'">{{ selectedLog.projectName || '未关联项目' }}</strong></div>
-          <div><span>{{ selectedLog.action === 'issue_comment_delete' ? '问题' : '任务' }}</span><strong :title="logSubject(selectedLog)">{{ logSubject(selectedLog) }}</strong></div>
+          <div><span>操作对象</span><strong :title="logSubject(selectedLog)">{{ logSubject(selectedLog) }}</strong></div>
           <div><span>操作人</span><strong :title="operatorName(selectedLog)">{{ operatorName(selectedLog) }}</strong></div>
           <div><span>时间</span><strong>{{ formatTime(selectedLog.createdAt) }}</strong></div>
         </div>
@@ -382,6 +389,7 @@ onActivated(() => {
           <strong class="status-flow">{{ statusLabel(selectedLog.fromStatus) }} → {{ statusLabel(selectedLog.toStatus) }}</strong>
         </div>
 
+        <div v-if="selectedLog.action.startsWith('weekly_report_')" class="legacy-detail">{{ logSummary(selectedLog) }}</div>
         <div v-if="visibleLogChanges(selectedLog.payload).length" class="change-list">
           <div v-for="change in visibleLogChanges(selectedLog.payload)" :key="change.field" class="change-row">
             <span class="change-label">{{ change.label }}</span>
@@ -390,7 +398,7 @@ onActivated(() => {
             <span class="change-value change-value-after" :title="formatChangeValue({ field: change.field, value: change.after })">{{ formatChangeValue({ field: change.field, value: change.after }) }}</span>
           </div>
         </div>
-        <div v-else class="legacy-detail">{{ logSummary(selectedLog) }}</div>
+        <div v-else-if="!selectedLog.action.startsWith('weekly_report_')" class="legacy-detail">{{ logSummary(selectedLog) }}</div>
         <div v-if="selectedLog.payload?.requestedAt" class="detail-meta">
           <div><span>申请人</span><strong>{{ operatorName({ operatorId: selectedLog.payload.requesterId }) }}</strong></div>
           <div><span>申请时间</span><strong>{{ formatTime(selectedLog.payload.requestedAt) }}</strong></div>

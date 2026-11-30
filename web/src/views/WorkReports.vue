@@ -35,6 +35,7 @@ watch(tab, value => {
   if (value === 'issues') void issueUnread.refresh();
 });
 function changeTab(value: string | number) {
+  if (value === tab.value) return;
   router.replace({ path: route.path, query: { tab: value === 'issues' ? 'issues' : value === 'weekly' ? 'weekly' : undefined } });
 }
 </script>

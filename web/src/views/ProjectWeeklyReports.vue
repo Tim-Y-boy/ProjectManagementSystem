@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { projectWeeklyReportsApi, type WeeklyDetail, type WeeklyReport } from '@/api/project-weekly-reports';
 import { useAuthStore } from '@/stores/auth';
@@ -18,6 +18,7 @@ const detail = ref<WeeklyDetail>();
 const loading = ref(false);
 const error = ref('');
 const week = ref(currentWeeklyMonday());
+const isCurrentWeek = computed(() => week.value === currentWeeklyMonday());
 const dept = ref<number>();
 const project = ref<number>();
 const owner = ref<number>();
@@ -25,6 +26,7 @@ const status = ref('');
 const allWeeks = computed(() => route.query.history === '1' && !!route.query.projectId);
 const showingDetail = computed(() => !!route.query.projectId && !!route.query.weekStart && !allWeeks.value);
 let generation = 0;
+onUnmounted(() => { generation++; });
 const options = (id: 'projectId' | 'ownerId' | 'deptId', label: 'projectName' | 'ownerName' | 'deptName') => computed(() => [...new Map(rows.value.filter(row => row[id] != null).map(row => [row[id], { id: row[id]!, label: row[label] || '未指定' }])).values()]);
 const departments = options('deptId', 'deptName');
 const projects = options('projectId', 'projectName');
@@ -48,9 +50,11 @@ async function load() {
     const projectId = Number(route.query.projectId) || undefined;
     const requestedWeek = typeof route.query.weekStart === 'string' ? weeklyMonday(route.query.weekStart) : '';
     const currentWeek = currentWeeklyMonday();
+    if (!allWeeks.value && ((projectId && !requestedWeek) || (route.query.weekStart != null && (!requestedWeek || requestedWeek !== route.query.weekStart)))) {
+      throw new Error('周报链接缺少有效周次，请选择要填写的周次后继续。');
+    }
     if (requestedWeek > currentWeek) {
-      await router.replace({ path: route.path, query: { ...route.query, weekStart: currentWeek } });
-      return;
+      throw new Error('链接指定的周报尚未开始，请核对周次后重新选择。');
     }
     week.value = requestedWeek || currentWeek;
     if (projectId && requestedWeek && !allWeeks.value) {
@@ -80,7 +84,7 @@ function close() { router.push({ path: route.path, query: { tab:'weekly', ...(ro
     <WeeklyReportEditor v-else-if="detail" :detail="detail" @saved="saved" @close="close" @change-week="selectDetailWeek" />
     <div v-else-if="showingDetail" class="loading-status" role="status">正在加载周报…</div>
     <template v-else>
-      <div class="heading"><div class="heading-copy"><h2>{{ allWeeks ? '项目历周周报' : '项目周报' }}</h2><p>按北京时间周一至周日汇总；下周一 09:00 汇总发送；提交后修改须经审批。</p></div><el-button :loading="loading" @click="load">刷新</el-button></div>
+      <div class="heading"><div class="heading-copy"><h2>{{ allWeeks ? '项目历周周报' : '项目周报' }}<el-tag v-if="!allWeeks" class="heading-week-tag" size="small" effect="light" :type="isCurrentWeek ? 'success' : 'warning'" role="status">{{ isCurrentWeek ? '本周' : '非当前周次' }}</el-tag></h2><p>按北京时间周一至周日汇总；下周一 09:00 汇总发送；提交后修改须经审批。</p></div><el-button :loading="loading" @click="load">刷新</el-button></div>
       <div class="filters">
         <div v-if="!allWeeks" class="week-filter" role="group" aria-label="所属周"><span class="filter-label">所属周</span><WeeklyWeekSelect :model-value="week" @update:model-value="selectWeek" /></div>
         <el-select v-model="dept" clearable filterable placeholder="所有部门" aria-label="部门"><el-option v-for="item in departments" :key="item.id" :value="item.id" :label="item.label" /></el-select>
@@ -94,7 +98,7 @@ function close() { router.push({ path: route.path, query: { tab:'weekly', ...(ro
         <h3 :id="`weekly-section-${section.key}`" class="section-title">{{ section.title }} <span>{{ section.rows.length }}</span></h3>
       <article v-for="row in section.rows" :key="`${row.projectId}-${row.weekStart}`" class="report-card" :class="{'report-card--write': section.key === 'write'}">
         <div class="report-content">
-        <div class="card-top"><h4>{{ row.projectName }}</h4><el-tag v-if="row.status !== 'missing' && row.overallStatus" :type="row.overallStatus === 'blocked' ? 'danger' : row.overallStatus === 'risk' ? 'warning' : 'success'">{{ {normal:'正常推进',risk:'存在风险',blocked:'已受阻'}[row.overallStatus] }}</el-tag><el-tag :type="row.status === 'submitted' ? 'success' : 'info'">{{ {missing:'未填写',draft:'草稿',submitted:'已提交'}[row.status] }}</el-tag><el-tag v-if="row.overdue && row.status !== 'submitted'" type="danger">逾期未提交</el-tag></div>
+        <div class="card-top"><h4>{{ row.projectName }}</h4><el-tag v-if="row.status !== 'missing' && row.overallStatus" :type="row.overallStatus === 'blocked' ? 'danger' : row.overallStatus === 'risk' ? 'warning' : 'success'">{{ {normal:'正常推进',risk:'存在风险',blocked:'已受阻'}[row.overallStatus] }}</el-tag><el-tag v-if="row.status !== 'missing' || !row.overdue" :type="row.status === 'submitted' ? 'success' : 'info'">{{ {missing:'未填写',draft:'草稿',submitted:'已提交'}[row.status] }}</el-tag><el-tag v-if="row.overdue && row.status !== 'submitted'" type="danger">{{ row.status === 'missing' ? '逾期未填写' : '逾期未提交' }}</el-tag></div>
         <div class="report-meta muted"><UserAvatar :name="row.ownerName || '未指定负责人'" :avatar-url="row.ownerAvatarUrl" show-name :size="24" /><span class="report-department">{{ row.deptName || '未指定部门' }}</span><span class="report-period">{{ row.weekStart }} 至 {{ row.weekEnd }}</span></div>
         <p v-if="row.achievements" class="excerpt"><strong>本周成果：</strong><span class="excerpt-text">{{ row.achievements }}</span></p>
         <p v-if="row.risks" class="excerpt"><strong>主要风险：</strong><span class="excerpt-text">{{ row.risks }}</span></p>
@@ -117,6 +121,8 @@ function close() { router.push({ path: route.path, query: { tab:'weekly', ...(ro
 </style>
 <style scoped>
 .report-section { margin-top: 28px; }
+.heading h2 { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.heading-week-tag { flex-shrink:0; font-weight:500; }
 .section-title { display: flex; align-items: center; gap: 10px; font-size: 19px; color: var(--el-text-color-primary); }
 .section-title span { font-size: 14px; font-weight: 400; color: var(--el-text-color-secondary); }
 .report-card { display: flex; gap: 24px; align-items: center; justify-content: space-between; }

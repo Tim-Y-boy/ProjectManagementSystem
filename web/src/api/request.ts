@@ -66,7 +66,10 @@ request.interceptors.response.use(
       auth.token = '';
       auth.user = null;
       localStorage.removeItem('token');
-      if (!location.pathname.endsWith('/login')) location.replace(`${import.meta.env.BASE_URL || '/'}login`);
+      if (!location.pathname.endsWith('/login')) {
+        const target = location.pathname + location.search + location.hash;
+        location.replace(`${import.meta.env.BASE_URL || '/'}login?redirect=${encodeURIComponent(target)}`);
+      }
     }
     const missingRoute = status === 404 && err.config?.allowMissingRoute === true
       && typeof rawMessage === 'string' && rawMessage.startsWith('Cannot GET ')

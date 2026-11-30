@@ -29,6 +29,10 @@ export const LOG_ACTION_META: Record<string, ActionMeta> = {
   daily_update_edit: { label: '编辑关键进展', type: 'primary' },
   daily_update_delete: { label: '删除关键进展', type: 'danger' },
   issue_comment_delete: { label: '删除问题留言', type: 'danger' },
+  issue_comment: { label: '发表问题留言', type: 'primary' },
+  issue_comment_reply: { label: '回复问题留言', type: 'primary' },
+  weekly_report_save: { label: '保存周报草稿', type: 'primary' },
+  weekly_report_submit: { label: '提交周报', type: 'success' },
   daily_update_exempt: { label: '确认合理补填', type: 'warning' },
   daily_update_unexempt: { label: '撤销合理补填', type: 'warning' },
   task_asset_update: { label: '更新资料版本', type: 'primary' },
@@ -71,6 +75,10 @@ export function logNote(log: TaskLogEntry): string {
   const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
   const comment = text(log.payload?.comment);
   const reason = text(log.payload?.reason);
+  if (log.action === 'issue_comment' || log.action === 'issue_comment_reply') return text(log.payload?.content);
+  if (log.action === 'weekly_report_save' || log.action === 'weekly_report_submit') {
+    return `${text(log.payload?.weekStart)} 周报 · 版本 ${log.payload?.fromVersion} → ${log.payload?.version}`;
+  }
   if (log.action === 'issue_comment_delete') {
     return '删除前的留言内容：\n' + (typeof log.payload?.content === 'string' ? log.payload.content : '原内容未记录');
   }

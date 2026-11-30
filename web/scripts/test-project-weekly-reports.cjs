@@ -318,7 +318,7 @@ test('week picker prevents future weeks and disables dates by whole week', () =>
  assert.match(template,/:disabled-date="disabledDate"/);
 });
 
-test('future-week deep links redirect to current week before any API request', async () => {
+test('future-week deep links fail visibly without silently switching weeks', async () => {
  for(const projectId of [undefined,'42']) {
   const calls=[],replacements=[];
   const route={path:'/daily-report',query:{tab:'weekly',projectId,weekStart:'2026-11-16',fromHistory:'1'}};
@@ -328,10 +328,56 @@ test('future-week deep links redirect to current week before any API request', a
    projectWeeklyReportsApi:{detail:async()=>calls.push('detail'),list:async()=>calls.push('list')},
   });
   await page.load();
-  assert.equal(calls.length,0);assert.equal(replacements.length,1);
-  assert.equal(replacements[0].query.weekStart,'2026-11-09');
-  assert.equal(replacements[0].query.projectId,projectId);
-  assert.equal(replacements[0].query.fromHistory,'1');
-  assert.equal(page.error.value,'');assert.equal(page.loading.value,false);
+  assert.equal(calls.length,0);assert.equal(replacements.length,0);
+  assert.match(page.error.value,/尚未开始/);assert.equal(page.loading.value,false);
  }
+});
+
+test('reminder links load the exact historical week on desktop and mobile', async () => {
+ for (const path of ['/daily-report','/mobile/daily-report']) {
+  const calls=[];
+  const route={path,query:{tab:'weekly',projectId:'19',weekStart:'2026-11-16'}};
+  const page=component('views/ProjectWeeklyReports.vue','load,detail,week,error',{
+   currentWeeklyMonday:()=> '2026-11-23',useRoute:()=>route,watch:()=>{},
+   useRouter:()=>({replace:()=>{throw Error('unexpected redirect');}}),useAuthStore:()=>({has:()=>false}),
+   projectWeeklyReportsApi:{detail:async(projectId,weekStart)=>{calls.push([projectId,weekStart]);return {projectId,weekStart};}},
+  });
+  await page.load();
+  assert.equal(calls.length,1);assert.equal(calls[0][0],19);assert.equal(calls[0][1],'2026-11-16');
+  assert.equal(page.detail.value.weekStart,'2026-11-16');assert.equal(page.error.value,'');
+ }
+});
+
+test('project links with missing or invalid week cannot load current-week content', async () => {
+ for (const weekStart of [undefined,'bad-date','2026-11-17',['2026-11-16']]) {
+  const page=component('views/ProjectWeeklyReports.vue','load,error',{
+   useRoute:()=>({query:{tab:'weekly',projectId:'19',weekStart}}),watch:()=>{},useRouter:()=>({}),useAuthStore:()=>({has:()=>false}),
+   projectWeeklyReportsApi:{detail:()=>{throw Error('unexpected API');},list:()=>{throw Error('unexpected API');}},
+  });
+  await page.load();assert.match(page.error.value,/有效周次/);
+ }
+});
+
+test('reselecting the weekly tab preserves the reminder project and week', () => {
+ const replacements=[];
+ const page=component('views/WorkReports.vue','changeTab',{
+  useRoute:()=>({path:'/daily-report',query:{tab:'weekly',projectId:'19',weekStart:'2026-11-16'}}),
+  useRouter:()=>({replace:value=>replacements.push(value)}),useDailyReportStore:()=>({allowed:true}),useIssueUnreadStore:()=>({}),
+ });
+ page.changeTab('weekly');assert.equal(replacements.length,0);
+ page.changeTab('issues');assert.equal(replacements.length,1);
+});
+
+test('historical report banner and save payload keep the target week', async () => {
+ const props=vue.reactive({detail:{projectId:19,projectName:'Project',weekStart:'2026-11-16',weekEnd:'2026-11-22',version:0,status:'draft',canEdit:true,overallStatus:'normal',achievements:'A',nextWeek:'B'}});
+ const calls=[];
+ const page=component('components/weekly/WeeklyReportEditor.vue','periodLabel,reportPeriod,save,form',{
+  currentWeeklyMonday:()=> '2026-11-23',defineProps:()=>props,defineEmits:()=>()=>{},defineExpose:()=>{},
+  onBeforeRouteLeave:()=>{},onBeforeRouteUpdate:()=>{},useAuthStore:()=>({}),useRefreshStore:()=>({markProjectChanged:()=>{}}),
+  projectWeeklyReportsApi:{save:async body=>{calls.push(body);return {...props.detail,version:1};}},
+ });
+ assert.equal(page.periodLabel.value,'非当前周次');assert.equal(page.reportPeriod.value,'2026-11-16 至 2026-11-22');
+ page.form.value.achievements='Updated';await page.save();assert.equal(calls[0].weekStart,'2026-11-16');
+ props.detail.status='submitted';assert.equal(page.periodLabel.value,'非当前周次');
+ props.detail.weekStart='2026-11-23';assert.equal(page.periodLabel.value,'本周');
 });

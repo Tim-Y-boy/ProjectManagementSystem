@@ -7,11 +7,20 @@ export function weekNeedsExecutionReportSql(projectId: string, week: string) {
     AND NOT EXISTS(SELECT 1 FROM tasks child WHERE child.parent_id=t.id AND child.status<>'cancelled')`;
   const start = `((${week})::date::timestamp AT TIME ZONE 'Asia/Shanghai')`;
   const end = `(((${week})::date+7)::timestamp AT TIME ZONE 'Asia/Shanghai')`;
+  // A later start must not turn an earlier idle week into an obligation. When
+  // no earlier status was logged, the first later transition records its prior state.
+  const statusAtWeekEnd = `COALESCE(
+    (SELECT l.to_status FROM task_logs l WHERE l.task_id=t.id
+      AND l.action<>'auto_rollup' AND l.to_status IS NOT NULL AND l.created_at < ${end}
+      ORDER BY l.created_at DESC,l.id DESC LIMIT 1),
+    (SELECT l.from_status FROM task_logs l WHERE l.task_id=t.id
+      AND l.action<>'auto_rollup' AND l.from_status IS NOT NULL AND l.created_at >= ${end}
+      ORDER BY l.created_at,l.id LIMIT 1), t.status)`;
   // Completed earlier phases may coexist with postponed todo leaves. Neither
   // implies execution this week; preserve obligations when weekly evidence exists.
   const postponed = `(EXISTS(SELECT 1 FROM tasks t WHERE ${leaf})
     AND NOT EXISTS(SELECT 1 FROM tasks t WHERE ${leaf}
-      AND NOT ((t.status='todo' AND t.start_at IS NOT NULL AND t.start_at >= (${week})::date+7)
+      AND NOT ((${statusAtWeekEnd}='todo' AND t.start_at IS NOT NULL AND t.start_at >= (${week})::date+7)
         OR (t.status='done' AND t.completed_at IS NOT NULL AND t.completed_at < ${start})))
     AND NOT EXISTS(SELECT 1 FROM task_daily_updates d WHERE d.project_id=${projectId}
       AND d.work_date >= (${week})::date AND d.work_date < (${week})::date+7)

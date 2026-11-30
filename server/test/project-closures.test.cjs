@@ -104,6 +104,7 @@ function workflow() {
   s.owners = async () => [{ id: '16', name: '负责人' }]; s.facts = async () => structuredClone(f);
   s.recipient = async () => 30; s.observeProject = async () => {};
   s.enqueue = async (...args) => state.events.push(args.slice(1)); s.enqueueHr = async () => state.events.push(['hr']);
+  s.deliverNotices = async keys => { state.delivered = [...(state.delivered || []), ...keys]; };
   const originalSubmit=s.submit.bind(s);
   s.submit=async(u,id,body)=>originalSubmit(u,id,{...body,scope:{...body.scope,identity:require('../src/modules/closures/closure-department-rules').scopeIdentity(1,u.userId,[16],await query('SELECT d.id,d.name,d.head_user_id')),heads:{1:40,2:40}}});
   const originalPreview=s.previewReport.bind(s);
@@ -150,6 +151,52 @@ test('approval locks project and snapshots report once; waiting is based on appl
   assert.equal(state.row.report.waitingDays, 3); assert.equal(state.row.report.reportNumber, 'JX-1');
   assert.equal(state.events.filter((v) => v[0] === 'hr' || String(v[0]).endsWith(':lead-report')).length, 0);
   await assert.rejects(s.review(user(30), 1, true, ''), /已处理/);
+});
+
+test('each departmental approval notifies applicant, then final decision summarizes the current round', async () => {
+  const { s, state } = workflow();
+  await s.submit(user(16),9,application);
+  state.row.snapshot.workflow.reviews[1].userId = 41;
+  state.row.snapshot.workflow.reviews[1].name = '第二审核人';
+  await s.review(user(40),1,true,'人力事项已核实',checked.slice(0,1));
+  let results = state.events.filter(e => e[3] === 'closure_result');
+  assert.equal(results.length,1);
+  assert.equal(results[0][2],16);
+  assert.match(results[0][4].text,/部门1，核验人：人力事项已核实/);
+  assert.doesNotMatch(results[0][4].text,/部门2/);
+  assert.equal(state.row.snapshot.workflow.stage,'reviewers');
+  await s.review(user(41),1,true,'资料审核完成',checked.slice(1));
+  results = state.events.filter(e => e[3] === 'closure_result');
+  assert.equal(results.length,2);
+  assert.notEqual(results[0][0],results[1][0]);
+  const finalPending = state.events.find(e => e[3] === 'closure_review');
+  assert.match(finalPending[4].text,/部门1，核验人：人力事项已核实/);
+  assert.match(finalPending[4].text,/部门2，第二审核人：资料审核完成/);
+  await s.review(user(30),1,true,'同意结项');
+  const summary = state.events.find(e => e[0] === 'closure:1:result');
+  assert.match(summary[4].text,/部门1，核验人：人力事项已核实/);
+  assert.match(summary[4].text,/部门2，第二审核人：资料审核完成/);
+  assert.match(summary[4].text,/管理负责人终审，用户30：同意结项/);
+  await s.issueNoticeDelivery;
+  for (const notice of [...results,summary,finalPending]) assert.ok(state.delivered.includes(notice[0]));
+  const count = state.events.length;
+  await assert.rejects(s.review(user(30),1,true,'再次通过'),/已处理/);
+  assert.equal(state.events.length,count);
+});
+
+test('Feishu result card and fallback preserve the same full opinion text as the in-app notice',async()=>{
+  const payload={title:'项目结项已通过',text:'项目：示例项目\n审核结果：终审通过\n\n审核意见：\n人事部门，审核人甲：核验完成\n\n管理负责人终审，审核人乙：同意结项',path:'/closures?request=1'};
+  const sent=[];
+  const runner={connect:async()=>{},release:async()=>{},query:async sql=>{
+    if(sql.includes('pg_try_advisory_lock'))return [{held:true}];
+    if(sql.startsWith('SELECT n.*'))return [{id:1,project_id:9,recipient_id:16,kind:'closure_result',payload}];
+    return [];
+  }};
+  const service=new ClosuresService({createQueryRunner:()=>runner},{isReadOnlyRecipient:async()=>false,sendCard:async(...args)=>{sent.push(args);return {success:true}}});
+  await service.deliverNotices(['closure:1:result']);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0][2].elements[0].text.content,payload.text);
+  assert.ok(sent[0][3].includes(payload.text));
 });
 test('changed completion evidence cannot be approved', async () => {
   const { s, f } = workflow(); await s.submit(user(16), 9, {...application,delayReason:'出差' }); await s.review(user(40), 1, true, 'verified',checked); f.completedAt = '2026-09-15T02:00:00.000Z';

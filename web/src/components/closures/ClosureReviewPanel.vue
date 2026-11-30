@@ -14,6 +14,24 @@ const mine=computed(()=>!auth.readOnly && props.request.status==='pending'&&w.va
 const target=shallowRef<number>();const reason=shallowRef('');const comment=shallowRef('');const saving=shallowRef(false);const showTransfer=shallowRef(false);
 const candidates=computed(()=>props.request.reviewerCandidates?.filter((p:any)=>!p.readOnly && Number(p.id)!==Number(props.request.approver_id)&&Number(p.id)!==Number(props.request.requester_id)&&!w.value.reviews.some((r:any)=>Number(r.userId)===Number(p.id)))||[]);
 const labels:Record<string,string>={pending:'待审核',approved:'已通过',rejected:'已退回'};
+const reviewRows = computed(() => {
+  const workflow = w.value;
+  if (!workflow) return [];
+  const finalEvent = [...(workflow.events || [])].reverse().find((event: any) =>
+    event.type === 'final_approved' || event.type === 'final_rejected');
+  const finalStatus = workflow.finalDecision || (finalEvent
+    ? (finalEvent.type === 'final_approved' ? 'approved' : 'rejected')
+    : ['approved', 'voided'].includes(props.request.status) ? 'approved' : 'pending');
+  return [...workflow.reviews, {
+    departmentName: '管理负责人终审', name: props.request.snapshot.approver?.name || '管理负责人',
+    status: finalStatus,
+    comment: finalStatus === 'pending'
+      ? (props.request.status !== 'pending' ? '本轮未进入终审' : workflow.stage === 'reviewers' ? '等待部门审核通过' : '等待终审')
+      : finalEvent?.comment || props.request.review_comment || '未填写审核意见',
+    reviewedAt: finalEvent?.at || (finalStatus !== 'pending' ? props.request.reviewed_at : null),
+    isFinal: true,
+  }];
+});
 const historyRows = computed(() => (props.request.reviewHistory || []).flatMap((h: any) =>
   (h.workflow?.events || []).map((event: any, index: number) => {
     const reassigned = event.type === 'transfer' || event.type === 'reviewer_replaced';
@@ -46,11 +64,11 @@ async function transfer(){
   <section v-if="w" class="review-panel">
     <h3>结项审核 · 第 {{ w.round }} 轮</h3>
     <p class="final-hint">最后一级审核人：<strong>总经理 · {{ request.snapshot.approver?.name }}</strong>。所有前置审核通过后进入终审。</p>
-    <el-table :data="w.reviews" size="small">
+    <el-table :data="reviewRows" size="small">
       <el-table-column v-if="w.version===3" prop="departmentName" label="审核部门" min-width="100" />
-      <el-table-column prop="name" label="审核人" min-width="90" />
+      <el-table-column label="审核人" min-width="90"><template #default="{row}">{{ row.name }}<small v-if="row.isFinal && w.version!==3">管理负责人终审</small></template></el-table-column>
       <el-table-column label="结果" min-width="105"><template #default="{row}"><el-tag :type="row.status==='approved'?'success':row.status==='rejected'?'danger':'warning'">{{ labels[row.status] }}</el-tag><small v-if="row.sourceRequestId">沿用上次审核</small></template></el-table-column>
-      <el-table-column prop="comment" label="审核意见" min-width="180" />
+      <el-table-column label="审核意见" min-width="180"><template #default="{row}"><span class="review-comment">{{ row.comment || '—' }}</span></template></el-table-column>
       <el-table-column label="审核时间" min-width="160"><template #default="{row}">{{ row.reviewedAt?formatBeijingTime(row.reviewedAt):'—' }}</template></el-table-column>
     </el-table>
     <div v-if="mine" class="review-editor">
@@ -74,5 +92,6 @@ async function transfer(){
   </section>
 </template>
 <style scoped>
+.review-comment{white-space:pre-wrap;overflow-wrap:anywhere}
 .review-panel{padding:20px 28px;border:1px solid var(--border);border-radius:10px;margin:16px 20px;background:var(--bg-card)}.review-panel h3{margin:0 0 10px;color:var(--text-1)}.final-hint{font-size:13px;color:var(--text-2)}.review-panel small{display:block;color:var(--text-2);margin-top:5px}.review-editor{margin-top:16px}.review-buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}.review-panel details{margin-top:16px;font-size:13px}.review-panel summary{cursor:pointer;font-weight:600}.history-entry{padding:10px 0;border-bottom:1px solid var(--border);line-height:1.8}@media(max-width:650px){.review-panel{margin:12px 4px;padding:14px}}
 </style>

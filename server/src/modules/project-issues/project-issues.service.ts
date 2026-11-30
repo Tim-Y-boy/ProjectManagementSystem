@@ -140,6 +140,11 @@ export class ProjectIssuesService {
         }
         const threadId = parent ? parent.thread_id || parent.id : null;
         const [comment] = await m.query('INSERT INTO project_issue_comments(node_id,user_id,content,thread_id,reply_to_id) VALUES($1,$2,$3,$4,$5) RETURNING id', [nodeId,u.userId,content,threadId,parent?.id || null]);
+        await m.query(`INSERT INTO task_logs(task_id,project_id,operator_id,action,payload)
+          VALUES(0,$1,$2,$3,$4)`, [p.id,u.userId,parent ? 'issue_comment_reply' : 'issue_comment',{
+            issueId,issueTitle:r.title,commentId:comment.id,nodeId,threadId:threadId || comment.id,
+            replyToId:parent?.id || null,content,
+          }]);
         await m.query(`INSERT INTO closure_notices(event_key,project_id,recipient_id,kind,payload)
           SELECT $1,$2,recipient.id,'issue_comment',jsonb_build_object(
             'title', CASE WHEN $10::bigint IS NOT NULL THEN '问题台账有新回复' ELSE '问题台账有新批注' END,

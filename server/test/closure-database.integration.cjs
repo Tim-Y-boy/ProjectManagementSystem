@@ -35,7 +35,12 @@ async function main(){
  const checklist=[{departmentId:4,items:[{answer:'yes',note:''}]}];
  const s=new ClosuresService(db,{isReadOnlyRecipient:async()=>false,syncReviewCards:async()=>{},sendCard:async()=>({success:true})});
  const originalSubmit=s.submit.bind(s);
- s.submit=async(actor,id,data)=>originalSubmit(actor,id,{...data,scope:{...data.scope,identity:(await s.preview(actor,id)).scope.identity}});
+ s.submit=async(actor,id,data)=>{
+   // Closure fixtures must satisfy the current weekly-report prerequisite too.
+   for(const row of await s.missingWeeklyReports(id)) await db.query(`INSERT INTO project_weekly_reports(project_id,week_start,status,overall_status,achievements,next_week,submitted_at)
+     VALUES($1,$2,'submitted','normal','隔离测试成果','隔离测试安排',NOW()) ON CONFLICT(project_id,week_start) DO UPDATE SET status='submitted'`,[id,row.weekStart]);
+   return originalSubmit(actor,id,{...data,scope:{...data.scope,identity:(await s.preview(actor,id)).scope.identity}});
+ };
  const [p]=await db.query(`INSERT INTO projects(name,dept_id,created_by,owner_id,end_at) VALUES('隔离测试项目',1,1,1,CURRENT_DATE) RETURNING *,end_at::text AS end_at`);
  const [t]=await db.query(`INSERT INTO tasks(project_id,title,creator_id,status,due_at,completed_at) VALUES($1,'测试任务',1,'done',CURRENT_DATE-1,NOW()-INTERVAL '1 hour') RETURNING *`,[p.id]);
  const tasks=Object.create(TasksService.prototype);tasks.projects=db.getRepository(Project);tasks.notifyProjectPlanLocked=async()=>{};
@@ -82,7 +87,17 @@ async function main(){
  const guard=new ProjectFreezeInterceptor(db,s);await assert.rejects(guard.run({method:'POST',route:{path:'/projects/:id'},params:{id:p.id}},{handle:()=>of('bad')}),/审批中/);checks++;
  await assert.rejects(s.review(user(1),Number(request.id),true,''),{status:403});checks++;
  await s.review(user(4),Number(request.id),true,'verified',checklist);
+ await s.issueNoticeDelivery;
+ const stageNotices=await s.inbox(user(1));
+ const stageResult=stageNotices.find(n=>n.event_key.startsWith(`closure:${request.id}:review-result:`));
+ check(!!stageResult && stageResult.payload.text.includes('审核部门，阅览人员：verified'));
+ check(!!stageResult.sent_at);
  await s.review(user(2),Number(request.id),true,'同意结项');const report=await s.one(user(3),Number(request.id));check(report.report.firstPlanEnd===p.end_at);check(report.report.version===1);check(!report.hrNotice);check(report.reportHtml.includes('doc-title'));check(report.reportHtml.includes('doc-title'));
+ await s.issueNoticeDelivery;
+ const finalResult=(await s.inbox(user(1))).find(n=>n.event_key===`closure:${request.id}:result`);
+ check(finalResult.payload.text.includes('审核部门，阅览人员：verified'));
+ check(finalResult.payload.text.includes('管理负责人终审，MOCK管理办公室：同意结项'));
+ check(!!finalResult.sent_at);
  const exported=await s.exportReport(user(3),Number(request.id));check(exported.content.includes('sec-head'));check(exported.content.includes('sec-head'));
  check((await db.query(`SELECT count(*)::int AS n FROM closure_notices WHERE event_key=$1`,[`closure:${request.id}:hr`]))[0].n===0);
  await assert.rejects(guard.run({method:'POST',route:{path:'/projects/:id'},params:{id:p.id}},{handle:()=>of('bad')}),/已结项/);checks++;

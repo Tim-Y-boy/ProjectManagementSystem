@@ -11,6 +11,7 @@ import IssueWeeklyTable from '@/components/issues/IssueWeeklyTable.vue';
 import { needsIssueProgress, projectIssuesApi } from '@/api/project-issues';
 import WeeklyChangeComparison from './WeeklyChangeComparison.vue';
 import WeeklyWeekSelect from './WeeklyWeekSelect.vue';
+import { currentWeeklyMonday } from '@/utils/project-weekly-report';
 const props = defineProps<{ detail: WeeklyDetail }>();
 const emit = defineEmits<{ saved: [detail: WeeklyDetail]; close: []; changeWeek: [week: string] }>();
 const auth = useAuthStore();
@@ -26,6 +27,9 @@ const amending = ref(false);
 const amendmentReason = ref('');
 const localAmendmentVersion = ref(0);
 const editable = computed(() => (props.detail.canEdit || (amending.value && props.detail.canRequestAmendment)) && !auth.readOnly);
+const historicalWeek = computed(() => props.detail.weekStart < currentWeeklyMonday());
+const reportPeriod = computed(() => `${props.detail.weekStart} 至 ${props.detail.weekEnd}`);
+const periodLabel = computed(() => historicalWeek.value ? '非当前周次' : '本周');
 const grid = ref<HTMLElement>();
 const gridHeight = ref('auto');
 let resizeObserver: ResizeObserver | undefined;
@@ -184,7 +188,7 @@ async function submitReport() {
     return;
   }
   try {
-    await ElMessageBox.confirm('提交后周报将锁定；如需修改，须申请并经总经办负责人审批通过。请确认内容完整、准确。', '确认提交周报', { confirmButtonText: '确认提交', cancelButtonText: '继续填写', type: 'warning' });
+    await ElMessageBox.confirm(`项目：${props.detail.projectName}。周报周期：${reportPeriod.value}。${historicalWeek.value ? '本次提交的是历史周报。' : ''}提交后周报将锁定；如需修改，须申请并经管理办公室负责人审批通过。请确认内容完整、准确。`, '确认提交周报', { confirmButtonText: '确认提交', cancelButtonText: '继续填写', type: 'warning' });
   } catch { return; }
   submitting.value = true;
   try {
@@ -245,7 +249,18 @@ async function reviewAmendment(approve: boolean) {
       <div class="week-navigation"><WeeklyWeekSelect :model-value="detail.weekStart" :disabled="submitting" @update:model-value="emit('changeWeek', $event)" /><el-button :disabled="submitting" @click="close">返回列表</el-button></div>
     </header>
 
-    <div class="report-heading"><h2>{{ detail.projectName }}</h2><p class="report-meta">周报负责人 {{ detail.ownerName || '未指定' }} · <strong>本周周报截止时间：{{ formatBeijingTime(detail.dueAt) }}（北京时间）</strong></p></div>
+    <div class="report-heading"><h2>{{ detail.projectName }}</h2>
+      <div class="report-period" role="status" aria-live="polite">
+        <span class="period-caption">周次</span><strong>{{ reportPeriod }}</strong>
+        <el-tag size="small" effect="light" :type="historicalWeek ? 'warning' : 'success'">{{ periodLabel }}</el-tag>
+        <template v-if="detail.status !== 'submitted'">
+          <el-tag v-if="detail.status !== 'missing' || !detail.overdue" size="small" effect="light" type="info">{{ detail.status === 'missing' ? '未填写' : '草稿' }}</el-tag>
+          <el-tag v-if="detail.overdue" size="small" effect="light" type="danger">{{ detail.status === 'missing' ? '逾期未填写' : '逾期未提交' }}</el-tag>
+        </template>
+      </div>
+      <p v-if="historicalWeek && editable && detail.status !== 'submitted'" class="period-hint">正在补填以上周期，内容将保存至该周。</p>
+      <p class="report-meta"><span>周报负责人 {{ detail.ownerName || '未指定' }}</span><span>提交截止 {{ formatBeijingTime(detail.dueAt) }}（北京时间）</span></p>
+    </div>
 
     <div ref="grid" class="editor-grid" :class="editable ? 'report-workspace' : 'view-workspace'" :style="{ '--workspace-height': gridHeight }">
       <section class="evidence-panel">
@@ -317,6 +332,11 @@ async function reviewAmendment(approve: boolean) {
   </div>
 </template>
 <style scoped>
+.report-period { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin:10px 0 0; color:var(--el-text-color-primary); }
+.report-period strong { font-size:17px; font-weight:600; line-height:1.5; font-variant-numeric:tabular-nums; }
+.period-caption { font-size:13px; color:var(--el-text-color-regular); }
+.period-hint { margin:6px 0 0; font-size:13px; line-height:1.6; color:var(--el-text-color-regular); }
+@media(max-width:600px) { .report-period { gap:6px 10px; } .report-period strong { font-size:16px; } }
 .submit-hint { flex:0 0 auto; margin:12px 0 0; font-size:14px; line-height:1.6; color:var(--el-text-color-regular); }
 .submit-hint strong { color:var(--el-color-danger); font-weight:700; }
 @media(min-width:769px) {
@@ -349,7 +369,7 @@ async function reviewAmendment(approve: boolean) {
 @media(min-width:1200px) {
   .weekly-editor > header { min-height:38px; margin-top:-54px; margin-bottom:16px; padding-left:280px; }
 }
-.report-meta { white-space:nowrap; overflow-x:auto; }
+.report-meta { display:flex; flex-wrap:wrap; gap:4px 16px; }
 .editor-grid { align-items:start; }
 .editor-grid :deep(.column-title) { margin:0 0 16px; padding:0; font-size:17px; font-weight:600; line-height:26px; }
 header,.actions { display:flex; gap:12px; align-items:center; flex-wrap:wrap; } header { justify-content:flex-end; } h2 { margin: 0; font-size:21px; overflow-wrap:anywhere; } header p,.actions span { color:#758179; font-size:13px; } .editor-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:24px; margin-top:16px; } .editor-grid>section { min-width:0; } .summary dt { font-weight:600; margin:20px 0 8px; } .summary dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.7; } .actions { margin:16px 0; } @media(max-width:768px) { .editor-grid { grid-template-columns:minmax(0,1fr); } }

@@ -259,7 +259,7 @@ export class ProjectWeeklyReportsService {
       await m.query(`INSERT INTO project_weekly_reports(project_id,week_start) VALUES($1,$2) ON CONFLICT(project_id,week_start) DO NOTHING`, [projectId,week]);
       const [existing] = await m.query(`SELECT * FROM project_weekly_reports WHERE project_id=$1 AND week_start=$2 FOR UPDATE`, [projectId,week]);
       if (existing.status === 'submitted') throw new ForbiddenException('周报已提交，无法更改');
-      if (existing.version !== body.version) throw new ConflictException('周报已被其他负责人修改，请刷新后重试');
+      if (existing.version !== body.version) throw new ConflictException('周报版本已更新，可能已在其他页面保存。请保留当前内容并刷新后重试');
       const liveIssues = await weeklyIssues(m,projectId,week);
       if (liveIssues.some(issue => issue.status !== 'closed') && body.overallStatus === 'normal') throw new BadRequestException('存在未关闭的问题或风险，项目整体状态只能选择存在风险或已受阻');
       const overallStatus = liveIssues.some(issue => issue.status !== 'closed') ? (body.overallStatus || 'risk') : (body.overallStatus || null);
@@ -276,7 +276,20 @@ export class ProjectWeeklyReportsService {
         WHERE project_id=$1 AND week_start=$2 RETURNING *`,
         [projectId,week,submit ? 'submitted' : 'draft',overallStatus,content.achievements,content.risks,content.coordination,content.nextWeek,
           evidence ? JSON.stringify(evidence) : null, submit ? now : null,user.userId,now]);
-
+      await m.query(`INSERT INTO task_logs(task_id,project_id,operator_id,action,from_status,to_status,payload)
+        VALUES(0,$1,$2,$3,$4,$5,$6)`, [projectId,user.userId,submit ? 'weekly_report_submit' : 'weekly_report_save',
+        existing.status,submit ? 'submitted' : 'draft',{
+          reportId:existing.id,weekStart:week,fromVersion:existing.version,version:existing.version+1,
+          changes:[
+            {field:'overallStatus',label:'项目整体状态',before:existing.overall_status,after:overallStatus},
+            ...[['achievements','本周成果与目标达成情况'],['risks','风险'],['coordination','协调事项'],['nextWeek','下周重点安排']]
+              .map(([field,label])=>({field,label,before:existing[field === 'nextWeek' ? 'next_week' : field],after:content[field]})),
+            {field:'issueProgress',label:'问题进展草稿',before:existing.issue_drafts,after:submit ? [] : issueDrafts},
+          ].filter(change=>JSON.stringify(change.before)!==JSON.stringify(change.after)),
+          before:{overallStatus:existing.overall_status,achievements:existing.achievements,risks:existing.risks,
+            coordination:existing.coordination,nextWeek:existing.next_week,issueProgress:existing.issue_drafts},
+          after:{overallStatus,...content,issueProgress:submit ? [] : issueDrafts},
+        }]);
     });
     if (issueNoticeKeys.length) this.closures.triggerIssueNotices(issueNoticeKeys);
     return this.detail(user,projectId,week);

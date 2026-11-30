@@ -13,6 +13,7 @@ import { beijingDate, closureTimingAlerts, completionFacts, dateDiff, taskEviden
 import { renderClosureReport } from './closure-report';
 import { buildSupplementNoticeCard } from './supplement-notice-card';
 import { buildIssueCommentCard } from './issue-comment-card';
+import { closureReviewSummary, reviewOpinionLine } from './closure-review-summary';
 import { createReadStream } from 'fs';
 import { realpath, stat, mkdir, writeFile, unlink } from 'fs/promises';
 import { randomUUID } from 'crypto';
@@ -189,7 +190,7 @@ export class ClosuresService {
 
   private async finalNotice(m: EntityManager, row: any) {
     await this.enqueue(m,`closure:${row.id}:review`,Number(row.project_id),Number(row.approver_id),'closure_review',{
-      title:'项目验收终审 · 待您处理',text:`「${row.snapshot.project.name}」的部门验收审核已全部通过，需要您进行结项终审。\n请查阅结项报告、各部门审核结果及意见，确认是否同意项目结项。`,
+      title:'项目验收终审 · 待您处理',text:`「${row.snapshot.project.name}」的部门验收审核已全部通过，需要您进行结项终审。\n\n${closureReviewSummary(row.snapshot)}\n\n请查阅结项报告，确认是否同意项目结项。`,
       path:`/closures?request=${row.id}`,label:'查看并终审',
     });
   }
@@ -275,6 +276,7 @@ export class ClosuresService {
   }
 
   async review(u: JwtPayload, requestId: number, approve: boolean, comment: string, checklists?:any[]) {
+    const noticeKeys: string[] = [];
     const [request] = await this.db.query(`SELECT project_id FROM project_closures WHERE id=$1`, [requestId]);
     if (!request) throw new NotFoundException('结项申请不存在');
     const result = await this.locked(Number(request.project_id), async (m) => {
@@ -283,16 +285,32 @@ export class ClosuresService {
       if (r.snapshot.workflow?.stage === 'reviewers') {
         if (typeof approve !== 'boolean') throw new BadRequestException('审核结果无效');
         const now = new Date().toISOString();
+        const firstEvent = r.snapshot.workflow.events.length;
         reviewWorkflow(r.snapshot.workflow,Number(u.userId),approve,String(comment||''),now,checklists);
         const [[result]] = await m.query(`UPDATE project_closures SET snapshot=$2,status=$3,review_comment=$4,reviewed_at=$5 WHERE id=$1 RETURNING *`,
           [r.id,r.snapshot,approve?'pending':'rejected',approve?null:comment,approve?null:now]);
         await m.query(`UPDATE closure_notices SET acknowledged_at=$2 WHERE payload->>'closureId'=$1 AND ($3=false OR recipient_id=$4)`,[String(r.id),now,approve,u.userId]);
+        if (approve) {
+          for (const [index, event] of r.snapshot.workflow.events.slice(firstEvent).entries()) {
+            const key = `closure:${r.id}:review-result:${firstEvent + index}`;
+            await this.enqueue(m,key,Number(r.project_id),Number(r.requester_id),'closure_result',{
+              title:'结项部门审核已通过',
+              text:`项目：${r.snapshot.project.name}\n审核结果：已通过\n\n${reviewOpinionLine(event)}`,
+              path:`/closures?request=${r.id}`,label:'查看审核结果',
+            });
+            noticeKeys.push(key);
+          }
+        }
         if (!approve) {
           await m.query(`UPDATE projects SET closure_state='none' WHERE id=$1`,[r.project_id]);
           await this.enqueue(m,`closure:${r.id}:result`,Number(r.project_id),Number(r.requester_id),'closure_result',{
-            title:'结项申请已退回',text:`${r.snapshot.project.name}：${comment}`,path:`/closures?request=${r.id}`,label:'修改后重新发起',
+            title:'结项申请已退回',text:`项目：${r.snapshot.project.name}\n审核结果：已退回\n\n${closureReviewSummary(r.snapshot)}`,path:`/closures?request=${r.id}`,label:'修改后重新发起',
           });
-        } else if (r.snapshot.workflow.stage === 'final') await this.finalNotice(m,result);
+          noticeKeys.push(`closure:${r.id}:result`);
+        } else if (r.snapshot.workflow.stage === 'final') {
+          await this.finalNotice(m,result);
+          noticeKeys.push(`closure:${r.id}:review`);
+        }
         return result;
       }
       if (String(r.approver_id) !== String(u.userId)) throw new ForbiddenException('仅本申请指定的总经理可终审');
@@ -305,7 +323,7 @@ export class ClosuresService {
       if (r.snapshot.workflow) {
         if (!r.snapshot.workflow.reviews.every(x => x.status === 'approved')) throw new BadRequestException('前置审核尚未全部通过');
         r.snapshot.workflow.finalDecision = approve ? 'approved' : 'rejected';
-        r.snapshot.workflow.events.push({type:approve?'final_approved':'final_rejected',userId:u.userId,comment:text,at:now.toISOString()});
+        r.snapshot.workflow.events.push({type:approve?'final_approved':'final_rejected',userId:u.userId,name:r.snapshot.approver?.name,departmentName:'管理负责人终审',comment:text,at:now.toISOString()});
         await m.query('UPDATE project_closures SET snapshot=$2 WHERE id=$1',[r.id,r.snapshot]);
       }
       let report = null;
@@ -338,11 +356,13 @@ export class ClosuresService {
         [r.id, approve ? 'approved' : 'rejected', text, now, report]);
       await m.query(`UPDATE closure_notices SET acknowledged_at=$2 WHERE event_key=$1`, [`closure:${r.id}:review`, now]);
       await this.enqueue(m, `closure:${r.id}:result`, Number(r.project_id), Number(r.requester_id), 'closure_result', {
-        title: approve ? '项目结项已通过' : '结项申请已退回', text: `${f.project.name}：${approve ? '审批通过，结项已生效，项目已锁定。' : text}`,
+        title: approve ? '项目结项已通过' : '结项申请已退回', text: `项目：${f.project.name}\n审核结果：${approve ? '终审通过，结项已生效，项目已锁定。' : '终审退回，请修改后重新申请。'}\n\n${closureReviewSummary(r.snapshot,{comment:text})}`,
         path: `/closures?request=${r.id}`, label: '查看结果',
       });
+      noticeKeys.push(`closure:${r.id}:result`);
       return result;
     });
+    void this.triggerNotices(noticeKeys);
     void this.notify.syncReviewCards({ projectId: Number(request.project_id) });
     return result;
   }
@@ -737,10 +757,14 @@ export class ClosuresService {
   private issueNoticeDelivery = Promise.resolve();
 
   triggerIssueNotices(eventKeys: string[]) {
+    return this.triggerNotices(eventKeys);
+  }
+
+  private triggerNotices(eventKeys: string[]) {
     if (!eventKeys.length || !this.notify) return;
     this.issueNoticeDelivery = this.issueNoticeDelivery
       .then(() => this.deliverNotices(eventKeys))
-      .catch(error => this.logger.warn(`问题通知即时投递失败，将由定时任务重试：${error.message}`));
+      .catch(error => this.logger.warn(`通知即时投递失败，将由定时任务重试：${error.message}`));
     return this.issueNoticeDelivery;
   }
 
