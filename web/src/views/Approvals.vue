@@ -22,9 +22,12 @@ const route = useRoute();
 const router = useRouter();
 const refresh = useRefreshStore();
 
+// KeepAlive 缓存期间仍会收到全局路由更新；只处理审批页自己的深链接。
+const isApprovalRoute = computed(() => ['/approvals', '/mobile/approve'].includes(route.path));
 const tab = computed(() => auth.readOnly ? 'related' : ['history', 'mine', 'related'].includes(String(route.query.view)) ? String(route.query.view) : 'pending');
-const hasDetail = computed(() => !!(route.query.changeId || route.query.taskLogId || route.query.taskId || route.query.confirmId || route.query.request));
+const hasDetail = computed(() => isApprovalRoute.value && !!(route.query.changeId || route.query.taskLogId || route.query.taskId || route.query.confirmId || route.query.request));
 function backToList() {
+  if (!isApprovalRoute.value) return;
   const query = { ...route.query };
   for (const key of ['changeId', 'taskLogId', 'taskId', 'confirmId', 'request', 'at']) delete query[key];
   void router.replace({ query, hash: route.hash });
@@ -74,6 +77,7 @@ function select(view: string) {
 }
 async function load() {
   const current = ++version;
+  if (!isApprovalRoute.value) return;
   const userId = auth.user?.id;
   if (!userId) return;
   const view = tab.value;
@@ -83,7 +87,7 @@ async function load() {
       view === 'pending' ? Promise.resolve([]) : dashboardApi.approvalRecords(view as 'history' | 'mine' | 'related'),
       auth.readOnly || view === 'mine' ? Promise.resolve(null) : dashboardApi.approvalRecords('mine'),
     ]);
-    if (current !== version || userId !== auth.user?.id) return;
+    if (current !== version || userId !== auth.user?.id || !isApprovalRoute.value) return;
     rows.value = result;
     if (!auth.readOnly) unread.update(view === 'mine' ? result : mine || [], userId);
   } catch (e: any) { if (current === version && userId === auth.user?.id) error.value = e.message || '审批记录加载失败'; }
@@ -105,7 +109,7 @@ onActivated(load);
 </script>
 
 <template>
-  <div class="approvals">
+  <div v-if="isApprovalRoute" class="approvals">
     <header><div><h2>审批管理</h2><p>任务确认、验收、计划变更、结项、终止、问题关闭及周报修改，统一在这里处理。</p></div><el-button @click="reload" :loading="loading">刷新</el-button></header>
     <div class="approval-tools">
       <nav aria-label="审批分类"><button v-for="item in auth.readOnly ? [{ value: 'related', label: '全部审批' }] : [{ value: 'pending', label: '待我审批' }, { value: 'history', label: '我已审批' }, { value: 'mine', label: '我发起的' }, { value: 'related', label: '与我相关' }]" :key="item.value" :class="{ active: tab === item.value }" :aria-pressed="tab === item.value" @click="select(item.value)">{{ item.label }}<span v-if="item.value === 'mine' && unread.unread" class="unread-dot" aria-label="有未读审批结果" /></button></nav>

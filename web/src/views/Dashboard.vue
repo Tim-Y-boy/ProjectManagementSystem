@@ -718,7 +718,7 @@ onActivated(() => {
                                   class="grandchild-row clickable"
                                   :class="{ 'is-doing': isDoingState(gc._state) }"
                                   title="在任务管理中打开该任务"
-                                  @click="openTaskInTasks(p.id, gc.id)"
+                                  @click.stop="openTaskInTasks(p.id, gc.id)"
                                 >
                                   <span class="grand-dot" :style="{ background: COLORS[gc._state.color] }"></span>
                                   <span class="grand-title" :title="gc.title">{{ gc.title }}</span>

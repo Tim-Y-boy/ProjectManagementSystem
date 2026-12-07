@@ -4054,7 +4054,9 @@ export class TasksService implements OnModuleInit {
     filters: { projectId?: number; deptId?: number; assigneeId?: number; status?: string; parentId?: number | 'all'; page?: number; size?: number; mine?: boolean },
   ) {
     const qb = this.tasks.createQueryBuilder('t');
-    if (!filters.projectId) qb.andWhere("EXISTS (SELECT 1 FROM projects p WHERE p.id=t.project_id AND p.status != 'terminated')");
+    // 与默认项目列表保持一致，避免归档任务被分组成缺少项目资料的“—”项目。
+    // 指定项目时仍允许历史详情读取归档/终止项目的任务。
+    if (!filters.projectId) qb.andWhere("EXISTS (SELECT 1 FROM projects p WHERE p.id=t.project_id AND p.status = 'active')");
     // mine=true = 仅显示「我参与的项目」：整项目粒度（含他人任务）。
     // 我负责(owner) 或 我执行/验收过任务的项目；不含"我创建"——管理员常代建项目，创建 ≠ 参与
     if (filters.mine) {
